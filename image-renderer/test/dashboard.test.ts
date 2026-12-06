@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
 import sharp from "sharp";
-import renderer from "../src/index";
+import renderer from "../src/app";
 
 const width = 1072;
 const height = 1448;

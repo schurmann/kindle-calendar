@@ -1,9 +1,13 @@
 import { google } from "googleapis";
 import { compareAsc } from "date-fns";
+import { logger } from "../logger";
 import type { CalendarProvider } from "./calendar-provider.interface";
 import type { CalendarEvent } from "../types/calendar";
 import { CALENDAR_CONFIG } from "../config/constants";
-import { getGoogleAuthCredentials, getCalendarIds } from "../config/environment";
+import {
+  getGoogleAuthCredentials,
+  getCalendarIds,
+} from "../config/environment";
 
 export class GoogleCalendarProvider implements CalendarProvider {
   public readonly name = "google";
@@ -23,37 +27,34 @@ export class GoogleCalendarProvider implements CalendarProvider {
   }
 
   async getEvents(startDate: Date, endDate: Date): Promise<CalendarEvent[]> {
-    console.log(`Fetching events from ${this.calendarIds.length} Google calendars`);
+    logger.info("Fetching Google Calendar events", {
+      calendarCount: this.calendarIds.length,
+    });
 
-    try {
-      // Fetch events from all calendars in parallel
-      const calendarResponses = await Promise.all(
-        this.calendarIds.map((calendarId) =>
-          this.calendar.events.list({
-            calendarId,
-            timeMin: startDate.toISOString(),
-            timeMax: endDate.toISOString(),
-            maxResults: 500,
-            singleEvents: true,
-            orderBy: "startTime",
-          }),
-        ),
-      );
+    // Fetch events from all calendars in parallel
+    const calendarResponses = await Promise.all(
+      this.calendarIds.map((calendarId) =>
+        this.calendar.events.list({
+          calendarId,
+          timeMin: startDate.toISOString(),
+          timeMax: endDate.toISOString(),
+          maxResults: 500,
+          singleEvents: true,
+          orderBy: "startTime",
+        }),
+      ),
+    );
 
-      // Merge events from all calendars
-      const allEvents = calendarResponses.flatMap(
-        (response) => response.data.items || [],
-      );
+    // Merge events from all calendars
+    const allEvents = calendarResponses.flatMap(
+      (response) => response.data.items || [],
+    );
 
-      // Deduplicate events based on iCalUID
-      const uniqueEvents = this.deduplicateEvents(allEvents);
+    // Deduplicate events based on iCalUID
+    const uniqueEvents = this.deduplicateEvents(allEvents);
 
-      // Sort by start time
-      return this.sortEventsByStartTime(uniqueEvents);
-    } catch (error) {
-      console.error("Failed to fetch Google Calendar events:", error);
-      throw new Error(`Google Calendar API error: ${error}`);
-    }
+    // Sort by start time
+    return this.sortEventsByStartTime(uniqueEvents);
   }
 
   private deduplicateEvents(events: CalendarEvent[]): CalendarEvent[] {
