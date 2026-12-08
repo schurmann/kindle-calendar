@@ -1,2 +1,6 @@
 .claude
 kual/calendar/bin/env.sh
+
+/interactive/build/
+/interactive/node_modules/
+/interactive/tests/__pycache__/
