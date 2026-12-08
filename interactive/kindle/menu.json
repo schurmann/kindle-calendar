@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "name": "Interactive Calendar",
+      "items": [
+        {
+          "name": "Start",
+          "action": "/mnt/us/extensions/interactive-calendar/launch.sh",
+          "exitmenu": true
+        },
+        {
+          "name": "Stop",
+          "action": "/mnt/us/extensions/interactive-calendar/stop.sh"
+        }
+      ]
+    }
+  ]
+}

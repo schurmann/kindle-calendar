@@ -13,6 +13,7 @@ headless: build/deps/ready build/calendar.js build/lvgl-bindings.inc $(CALENDAR_
 test: headless
 	TZ=UTC node tests/calendar-clock.cjs
 	python3 tests/interaction.py
+	python3 tests/kindle-lifecycle.py
 
 desktop: build/calendar.js build/lvgl-bindings.inc $(CALENDAR_FONTS)
 build/lvgl-bindings.inc build/lvgl.d.ts &: tools/generate.py build/deps/ready
