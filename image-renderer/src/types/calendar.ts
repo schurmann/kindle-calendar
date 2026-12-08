@@ -10,6 +10,7 @@ export interface CalendarEvent {
     date?: string;
   };
   iCalUID?: string;
+  originalStart?: string;
 }
 
 export interface ProcessedEvent extends CalendarEvent {

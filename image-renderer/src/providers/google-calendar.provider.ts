@@ -1,4 +1,5 @@
-import { google } from "googleapis";
+import { Temporal } from "@js-temporal/polyfill";
+import { google, type calendar_v3 } from "googleapis";
 import { compareAsc } from "date-fns";
 import { logger } from "../logger";
 import type { CalendarProvider } from "./calendar-provider.interface";
@@ -9,21 +10,67 @@ import {
   getCalendarIds,
 } from "../config/environment";
 
+function normalizeBoundary(
+  boundary: calendar_v3.Schema$EventDateTime | undefined,
+): CalendarEvent["start"] {
+  if (boundary?.date) return { date: boundary.date };
+  if (!boundary?.dateTime) return undefined;
+
+  const { dateTime, timeZone } = boundary;
+  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(dateTime)) {
+    return {
+      dateTime: Temporal.Instant.from(dateTime).toString({
+        smallestUnit: "millisecond",
+      }),
+    };
+  }
+  if (!timeZone)
+    throw new RangeError("Google Calendar dateTime has no offset or time zone");
+  const instant = Temporal.PlainDateTime.from(dateTime)
+    .toZonedDateTime(timeZone, { disambiguation: "compatible" })
+    .toInstant();
+  return { dateTime: instant.toString({ smallestUnit: "millisecond" }) };
+}
+
+export function normalizeGoogleEvent(
+  item: calendar_v3.Schema$Event,
+): CalendarEvent {
+  const original = normalizeBoundary(item.originalStartTime);
+  return {
+    summary: item.summary ?? undefined,
+    iCalUID: item.iCalUID ?? undefined,
+    originalStart: original?.dateTime ?? original?.date,
+    start: normalizeBoundary(item.start),
+    end: normalizeBoundary(item.end),
+  };
+}
+
+type GoogleEvents = {
+  list(query: calendar_v3.Params$Resource$Events$List): Promise<{
+    data: calendar_v3.Schema$Events;
+  }>;
+};
+
 export class GoogleCalendarProvider implements CalendarProvider {
   public readonly name = "google";
 
-  private auth: any;
-  private calendar: any;
-  private calendarIds: string[];
+  private readonly events: GoogleEvents;
+  private readonly calendarIds: string[];
 
-  constructor(env: NodeJS.ProcessEnv | Record<string, string | undefined>) {
-    this.auth = new google.auth.GoogleAuth({
-      credentials: getGoogleAuthCredentials(env),
-      scopes: CALENDAR_CONFIG.SCOPES,
-    });
-
-    this.calendar = google.calendar({ version: "v3", auth: this.auth });
+  constructor(
+    env: NodeJS.ProcessEnv | Record<string, string | undefined>,
+    events?: GoogleEvents,
+  ) {
     this.calendarIds = getCalendarIds(env);
+    if (events) {
+      this.events = events;
+    } else {
+      const auth = new google.auth.GoogleAuth({
+        credentials: getGoogleAuthCredentials(env),
+        scopes: CALENDAR_CONFIG.SCOPES,
+      });
+      this.events = google.calendar({ version: "v3", auth }).events;
+    }
   }
 
   async getEvents(startDate: Date, endDate: Date): Promise<CalendarEvent[]> {
@@ -31,26 +78,32 @@ export class GoogleCalendarProvider implements CalendarProvider {
       calendarCount: this.calendarIds.length,
     });
 
-    // Fetch events from all calendars in parallel
     const calendarResponses = await Promise.all(
-      this.calendarIds.map((calendarId) =>
-        this.calendar.events.list({
-          calendarId,
-          timeMin: startDate.toISOString(),
-          timeMax: endDate.toISOString(),
-          maxResults: 500,
-          singleEvents: true,
-          orderBy: "startTime",
-        }),
-      ),
+      this.calendarIds.map(async (calendarId) => {
+        const occurrences: CalendarEvent[] = [];
+        let pageToken: string | undefined;
+        do {
+          const response = await this.events.list({
+            calendarId,
+            timeMin: startDate.toISOString(),
+            timeMax: endDate.toISOString(),
+            maxResults: 500,
+            singleEvents: true,
+            orderBy: "startTime",
+            pageToken,
+          });
+          for (const item of response.data.items ?? []) {
+            if (item.status === "cancelled") continue;
+            occurrences.push(normalizeGoogleEvent(item));
+          }
+          pageToken = response.data.nextPageToken ?? undefined;
+        } while (pageToken);
+        return occurrences;
+      }),
     );
+    const allEvents = calendarResponses.flat();
 
-    // Merge events from all calendars
-    const allEvents = calendarResponses.flatMap(
-      (response) => response.data.items || [],
-    );
-
-    // Deduplicate events based on iCalUID
+    // A series UID is shared by every occurrence of a recurring event.
     const uniqueEvents = this.deduplicateEvents(allEvents);
 
     // Sort by start time
@@ -58,19 +111,18 @@ export class GoogleCalendarProvider implements CalendarProvider {
   }
 
   private deduplicateEvents(events: CalendarEvent[]): CalendarEvent[] {
-    const seenUIDs = new Set<string>();
+    const seenOccurrences = new Set<string>();
 
     return events.filter((event) => {
-      if (!event.iCalUID) {
-        return true; // Keep events without iCalUID
-      }
+      const occurrenceStart =
+        event.originalStart ?? event.start?.dateTime ?? event.start?.date;
+      if (!event.iCalUID || !occurrenceStart) return true;
 
-      if (seenUIDs.has(event.iCalUID)) {
-        return false; // Skip duplicate
-      }
+      const key = JSON.stringify([event.iCalUID, occurrenceStart]);
+      if (seenOccurrences.has(key)) return false;
 
-      seenUIDs.add(event.iCalUID);
-      return true; // Keep first occurrence
+      seenOccurrences.add(key);
+      return true;
     });
   }
 

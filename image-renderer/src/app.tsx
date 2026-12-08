@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { jsxRenderer } from "hono/jsx-renderer";
 import { DASHBOARD_CONFIG } from "./config/constants";
 import { CalendarPage } from "./components/CalendarPage";
+import { loadCalendarSnapshot } from "./calendar-snapshot";
 import { loadAgenda } from "./agenda";
 import { renderDashboardPng } from "./dashboard-png";
 import { logger } from "./logger";
@@ -52,6 +53,11 @@ app.use(
     );
   }),
 );
+
+app.get("/api/v1/calendar", async (c) => {
+  c.header("Cache-Control", "private, no-store");
+  return c.json(await loadCalendarSnapshot());
+});
 
 app.get("/dashboard.png", async (c) => {
   try {
