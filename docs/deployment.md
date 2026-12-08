@@ -5,15 +5,19 @@ The Kindle build uses the KOReader `kindlepw2` 2026.08 cross-toolchain and stati
 ## Install and start
 
 1. Build with `make -C interactive kindle`. Confirm that SSH points to the intended rooted Paperwhite 3.
-2. Run `interactive/tools/deploy-kindle.sh kindle` to stage the extension in `/mnt/us/extensions/interactive-calendar`. Installation requires that destination to be free. It leaves the original PNG extension in place.
-3. Stop the PNG dashboard if it is running. Copy `env.sh.example` to `env.sh` inside the new extension and set `CALENDAR_API_URL` and `TZ` to match the server. With no URL, the extension uses sample events. An optional `CALENDAR_NETRC` points to a credential file outside the USB-visible partition with mode 0600. The startup script defaults to `/var/local/kindle-calendar/snapshot.json` for the private cache.
+2. Run `interactive/tools/deploy-kindle.sh kindle` to stage the extension in `/mnt/us/extensions/interactive-calendar`. Installation requires that destination to be free.
+3. If a legacy PNG extension is still installed, stop its dashboard process before starting the interactive calendar. Copy `env.sh.example` to `env.sh` inside the new extension and set `CALENDAR_API_URL` and `TZ` to match the server. With no URL, the extension uses sample events. An optional `CALENDAR_NETRC` points to a credential file outside the USB-visible partition with mode 0600. The startup script defaults to `/var/local/kindle-calendar/snapshot.json` for the private cache.
 4. Over SSH, run `/mnt/us/extensions/interactive-calendar/calendar --probe` to inspect model, framebuffer and input detection. Start through KUAL or invoke the extension's absolute `start.sh` path from SSH. The KUAL launcher starts the supervisor in a separate session so it can survive termination of the caller’s process group during the GUI handoff. It logs to `/tmp/interactive-calendar.log`.
 
 The supervisor stops `lab126_gui` only if it is running and restores it when the application exits. While the calendar is running, the supervisor inhibits the stock screensaver so Agenda can stay visible. This can prevent normal idle suspend and increase battery use. Shutdown or recovery restores the previous screensaver setting. Run the extension’s absolute `stop.sh` path over SSH to stop the calendar. The app closes its evdev grab on exit. On an interrupted supervisor, `stop.sh` uses each recorded PID and kernel start time to recover ownership, including after the executable was replaced. If a recorded process cannot be identified or stopped, recovery keeps the state for a retry.
 
 ## Rollback
 
-Run `/mnt/us/extensions/interactive-calendar/rollback.sh` over SSH. It stops the app, restores the GUI if needed, and disables the interactive KUAL entry by renaming its configuration. The original PNG extension remains available. Rename `config.xml.disabled` back to `config.xml` to re-enable the interactive entry.
+Run `/mnt/us/extensions/interactive-calendar/rollback.sh` over SSH. It stops the app, restores the GUI if needed, and disables the interactive KUAL entry by renaming its configuration. Rename `config.xml.disabled` back to `config.xml` to re-enable the interactive entry.
+
+## Migrating from the PNG dashboard
+
+The calendar server in this checkout serves `/api/v1/calendar`. Before upgrading a deployed server, migrate any Kindle extension that fetches `/dashboard.png` to the interactive extension. Point `CALENDAR_API_URL` at the snapshot endpoint and configure a netrc file if the server is behind HTTP Basic authentication. Retire any browser bookmarks or proxy rules specific to the old `/calendar` HTML preview.
 
 ## Device verification
 

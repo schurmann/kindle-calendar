@@ -12,22 +12,3 @@ export interface CalendarEvent {
   iCalUID?: string;
   originalStart?: string;
 }
-
-export interface ProcessedEvent extends CalendarEvent {
-  startTime: Date | null;
-  endDate: Date;
-  hour: number;
-  isAllDay: boolean;
-  isMultiDay: boolean;
-  totalDays: number;
-}
-
-export interface CalendarResponse {
-  data: {
-    items?: CalendarEvent[];
-  };
-}
-
-export interface EventsByDay {
-  [dayString: string]: ProcessedEvent[];
-}

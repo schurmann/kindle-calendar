@@ -1,14 +1,5 @@
-// Dashboard configuration constants
-export const DASHBOARD_CONFIG = {
-  WIDTH: 1072,
-  HEIGHT: 1448,
-  DAYS_TO_FETCH: 365,
-} as const;
-
-// Calendar configuration
 export const CALENDAR_CONFIG = {
   SCOPES: ["https://www.googleapis.com/auth/calendar.readonly"] as string[],
-  LOCALE: "sv-SE",
 } as const;
 
 // Google Auth constants

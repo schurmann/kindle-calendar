@@ -33,7 +33,7 @@ The host passes live LVGL object handles to JavaScript and invalidates them on d
 
 A linked extension can implement `register_app_extension` using `native/runtime_api.hpp` and provide TypeScript declarations. Select its C++ filename stem with `APP_EXTENSION`. The calendar's canvas buffer and drawing functions are in `native/calendar_extension.cpp`. Applications run in separate processes and can pass their own JavaScript bundle after the backend argument. Treat installed bundles and extensions as trusted code.
 
-## Existing server
+## Calendar server
 
 ```sh
 cd image-renderer
@@ -44,6 +44,8 @@ CALENDAR_PROVIDER=mock CALENDAR_TIME_ZONE=Europe/Stockholm bun run dev
 ```
 
 Then run the desktop application with `TZ=Europe/Stockholm`, `CALENDAR_API_URL=http://localhost:3000/api/v1/calendar` and optionally an absolute `CALENDAR_CACHE` path whose parent directory exists. The default cache is `kindle-calendar/snapshot.json` under `XDG_CACHE_HOME` or `~/.cache`.
+
+Build the server container locally from the repository root with `docker build -t kindle-calendar image-renderer`. Run a mock instance with `docker run --rm -p 127.0.0.1:3000:3000 -e CALENDAR_PROVIDER=mock kindle-calendar`. The `mise run publish` task builds and pushes the server image to GitHub Container Registry.
 
 ## Interactive QEMU preview
 

@@ -1,6 +1,6 @@
 # Calendar snapshot API
 
-`GET /api/v1/calendar` returns JSON with `Cache-Control: private, no-store`. The Hono server uses its existing provider and credentials. `CALENDAR_PROVIDER=mock` selects development data. `CALENDAR_TIME_ZONE` sets the IANA calendar zone and defaults to the server's local zone. Keep this route behind the same access controls as the existing dashboard. Clients can use a curl netrc file for HTTP Basic credentials.
+`GET /api/v1/calendar` returns JSON with `Cache-Control: private, no-store`. The Hono server uses its existing provider and credentials. `CALENDAR_PROVIDER=mock` selects development data. `CALENDAR_TIME_ZONE` sets the IANA calendar zone and defaults to the server's local zone. Configure access controls for this route when deploying the server. Clients can use a curl netrc file for HTTP Basic credentials.
 
 ```json
 {
@@ -22,8 +22,6 @@ The snapshot covers 90 days before today's civil date through 365 days after it,
 The Google provider normalizes timed start, end and original recurrence start to UTC before projection. An explicit offset determines the instant. For a local time with only an IANA zone, a repeated time selects its first occurrence and a skipped time moves forward by the size of the gap. A timed timestamp without either an offset or a zone fails the fetch so the client can retain the previous snapshot.
 
 A provider or projection failure yields an HTTP error. The client periodically fetches a full snapshot through a curl subprocess while LVGL continues handling touch. It validates the response, atomically replaces the previous cache and preserves the active view and date. It keeps the last valid snapshot on transport or validation failure and labels it offline. If writing the cache fails, the fresh data remains available for the current session and the calendar reports that it could not save it for offline use. Use the same zone on the host for date rollover when offline. Cached data covers only the dates in the snapshot. Month uses a dash for dates outside coverage, and Day and Agenda distinguish an unavailable date from a loaded date with no events.
-
-The existing `/dashboard.png` and `/calendar` routes continue serving the static dashboard and HTML preview through their original path.
 
 The client fetches at launch, then waits 900 seconds after each attempt by default. Override the interval with `CALENDAR_SYNC_SECONDS`. **Sync now** starts a request ahead of schedule or uses the request already in flight.
 

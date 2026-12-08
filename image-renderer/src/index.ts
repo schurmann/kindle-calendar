@@ -3,7 +3,7 @@ import { logger } from "./logger";
 try {
   const { default: app } = await import("./app");
   const server = Bun.serve(app);
-  logger.info("Kindle renderer listening", { port: server.port });
+  logger.info("calendar server listening", { port: server.port });
 
   process.once("SIGINT", () => {
     logger.info("Received SIGINT, shutting down gracefully");
@@ -15,6 +15,6 @@ try {
     process.exit(0);
   });
 } catch (error) {
-  logger.error("Failed to start Kindle renderer", error);
+  logger.error("Failed to start calendar server", error);
   process.exitCode = 1;
 }

@@ -9,7 +9,6 @@ BUILD_CONTEXT="image-renderer"
 
 # Get git commit hash for tagging
 GIT_HASH=$(git rev-parse --short HEAD)
-TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 
 # Build the Docker image
 echo "Building Docker image..."

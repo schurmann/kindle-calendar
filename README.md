@@ -1,16 +1,12 @@
-# Kindle Dashboard
+# Kindle Calendar
 
-Transform a jailbroken Kindle into a calendar dashboard.
+An interactive LVGL calendar for jailbroken Kindles with Month, Day, and Agenda views. The app lives in `interactive/`. The Bun and Hono server in `image-renderer/` supplies calendar snapshots from Google Calendar or a mock provider.
 
-![Kindle Dashboard](kindle.jpg)
+- [Architecture](docs/architecture.md)
+- [Development and testing](docs/development.md)
+- [Calendar snapshot API](docs/server-api.md)
+- [Kindle deployment and recovery](docs/deployment.md)
 
 ## Acknowledgments
 
-This project is inspired by and builds upon:
-- [kindle-dash-client](https://github.com/samkhawase/kindle-dash-client) - Client-side implementation for Kindle dashboard
-- [school-dash-backend](https://github.com/samkhawase/school-dash-backend) - Backend server for dashboard image generation
-
-
-## Interactive calendar
-
-The interactive application lives in `interactive/`. See the [architecture and milestone plan](docs/architecture.md), [development guide](docs/development.md), [server API](docs/server-api.md), and [Kindle deployment and verification](docs/deployment.md). The existing PNG dashboard still uses the original deployment and KUAL scripts.
+The original Kindle dashboard drew inspiration from [kindle-dash-client](https://github.com/samkhawase/kindle-dash-client) and [school-dash-backend](https://github.com/samkhawase/school-dash-backend).
