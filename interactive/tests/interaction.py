@@ -13,9 +13,9 @@ BINARY = os.environ.get("CALENDAR_TEST_BINARY", "build/headless/calendar").split
 SCRIPT = "build/calendar.js"
 DATE = "2026-12-07"
 GOLDEN = {
-    "month": "34d6847364e6080cb8ce3c30ef518112873bf2d206beb375d34ce37ddb8de711",
-    "day": "21a17d54ca73bdcd0507744a0a2d16994fb9747752fdaea484fcb3f3c88ee3ea",
-    "agenda": "0865252b41886e1b1cad39d1c73be939635b2a317386f9e60b745f0ed0ff1561",
+    "month": "1efcd06a87d779e4dd1fd88e350eaac7e9f2747fc97e339412fb8f61a98e28f5",
+    "day": "280658db32539c64431b0906a85298f21d2293b941befabfc58e4714ca2e775a",
+    "agenda": "1cd53aeab8621fb5689a27318f2a64dd933f3901633214ed3b9194322e2d4e95",
 }
 
 

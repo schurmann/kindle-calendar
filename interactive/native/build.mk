@@ -36,7 +36,7 @@ $(OUT)/%.o: native/%.cpp
 $(OUT)/probe: $(OUT)/host.o $(OUT)/probe.o $(LV_OBJECTS) $(PLATFORM_OBJECTS)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
 ifeq ($(APP_EXTENSION),calendar_extension)
-FONT_OBJECTS := $(OUT)/calendar_font_24.o $(OUT)/calendar_font_40.o
+FONT_OBJECTS := $(OUT)/calendar_font_24.o $(OUT)/calendar_font_40.o $(OUT)/calendar_font_bold_24.o
 $(OUT)/calendar_font_%.o: build/calendar_font_%.c
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@

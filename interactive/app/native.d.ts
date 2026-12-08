@@ -27,6 +27,7 @@ declare const native: {
   fillCanvas(canvas: LvObject, color: number): void;
   line(canvas: LvObject, x1: number, y1: number, x2: number, y2: number, width: number, color: number): void;
   font24(object: LvObject): void;
+  boldFont24(object: LvObject): void;
   titleFont(object: LvObject): void;
   wallTime(): string;
   quit(): void;

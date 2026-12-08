@@ -33,6 +33,7 @@ const context = vm.createContext({
     fillCanvas() {},
     line() {},
     font24() {},
+    boldFont24() {},
     titleFont() {},
     on() {},
   },
@@ -108,11 +109,14 @@ syncPageRows([...pageRows.slice(0, 9), { ...pageRows[9], title: "Renamed item" }
 assert(labels.includes("Page 2 of 2") && labels.includes("Renamed item"));
 
 syncPageRows(pageRows.slice(0, 9));
-assert(labels.includes("Agenda") && labels.includes("From March 31"));
+assert(labels.includes("Agenda") && labels.includes("From today"));
+assert(labels.includes("Tue 31 Mar") && labels.includes("Today, Tue 31 Mar"));
+assert.equal(labels.filter(text => text === "Week 14").length, 1);
 assert(labels.includes("Agenda item 1") && !labels.includes("No events"));
 
 syncPageRows([]);
 assert(labels.includes("No events"));
+assert(labels.includes("Tue 31 Mar"));
 
 syncPageRows([...pageRows.slice(0, 9), {
   date: pageDate, title: "Ending soon", time: "00:00", allDay: false,
@@ -137,5 +141,5 @@ context.payload = JSON.stringify({
 vm.runInContext('appSync(payload); goToday(); appFrame()', context);
 assert(labels.includes("02:05 +02:00") && labels.includes("02:05 +01:00"));
 vm.runInContext('setView("Agenda"); appFrame()', context);
-assert(labels.includes("October 25"));
+assert(labels.includes("Today, Sun 25 Oct"));
 assert(labels.includes("02:05 +02:00") && labels.includes("02:05 +01:00"));

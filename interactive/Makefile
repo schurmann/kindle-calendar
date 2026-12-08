@@ -1,6 +1,6 @@
 .PHONY: all probe desktop headless test
 JOBS ?= 4
-CALENDAR_FONTS := build/calendar_font_24.c build/calendar_font_40.c
+CALENDAR_FONTS := build/calendar_font_24.c build/calendar_font_40.c build/calendar_font_bold_24.c
 all: desktop
 probe: build/deps/ready
 	$(MAKE) -j$(JOBS) -f native/build.mk TARGET=desktop build/desktop/probe
@@ -47,8 +47,20 @@ build/calendar-font.ttf: build/deps/ready
 	tar -xOf build/deps/lvgl.archive lvgl-9.3.0/scripts/built_in_font/Montserrat-Medium.ttf > $@.tmp
 	mv $@.tmp $@
 
-build/calendar_font_%.c: build/calendar-font.ttf node_modules/.installed Makefile
-	node_modules/.bin/lv_font_conv --bpp 4 --size $* --font $< \
+build/calendar-font-bold.ttf: build/deps/ready
+	tar -xOf build/deps/lvgl.archive lvgl-9.3.0/tests/src/test_files/fonts/Montserrat-Bold.ttf > $@.tmp
+	mv $@.tmp $@
+
+define convert_calendar_font
+	node_modules/.bin/lv_font_conv --bpp 4 --size $(1) --font $< \
 		-r 0x20-0x7e,0xa0-0x24f,0x300-0x36f,0x2000-0x206f \
 		--format lvgl --no-compress --no-prefilter --force-fast-kern-format \
 		--lv-include lvgl.h -o $@
+
+endef
+
+build/calendar_font_%.c: build/calendar-font.ttf node_modules/.installed Makefile
+	$(call convert_calendar_font,$*)
+
+build/calendar_font_bold_24.c: build/calendar-font-bold.ttf node_modules/.installed Makefile
+	$(call convert_calendar_font,24)

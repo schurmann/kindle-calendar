@@ -3,6 +3,7 @@
 extern "C" {
 LV_FONT_DECLARE(calendar_font_24);
 LV_FONT_DECLARE(calendar_font_40);
+LV_FONT_DECLARE(calendar_font_bold_24);
 }
 
 namespace {
@@ -58,11 +59,12 @@ JSValue fill_canvas(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) 
     return JS_UNDEFINED;
 }
 
+template<const lv_font_t &face>
 JSValue font(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     Arguments args(ctx, argc, argv, 1);
     auto *object = args.object(0);
     if (!args.ok) return JS_EXCEPTION;
-    lv_obj_set_style_text_font(object, &calendar_font_24, 0);
+    lv_obj_set_style_text_font(object, &face, 0);
     return JS_UNDEFINED;
 }
 
@@ -72,12 +74,7 @@ void register_app_extension(JSValue ext) {
     add(ext, "canvas", canvas, 3);
     add(ext, "line", draw_line, 7);
     add(ext, "fillCanvas", fill_canvas, 2);
-    add(ext, "font24", font, 1);
-    add(ext, "titleFont", [](JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
-        Arguments args(ctx, argc, argv, 1);
-        auto *object = args.object(0);
-        if (!args.ok) return JS_EXCEPTION;
-        lv_obj_set_style_text_font(object, &calendar_font_40, 0);
-        return JS_UNDEFINED;
-    }, 1);
+    add(ext, "font24", font<calendar_font_24>, 1);
+    add(ext, "boldFont24", font<calendar_font_bold_24>, 1);
+    add(ext, "titleFont", font<calendar_font_40>, 1);
 }

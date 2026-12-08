@@ -46,6 +46,16 @@ function dateTitle(value: string): string {
   const date = civilDate(value);
   return monthNames[date.getUTCMonth()] + " " + date.getUTCDate();
 }
+function shortDateTitle(value: string): string {
+  const date = civilDate(value);
+  return weekdayNames[date.getUTCDay()].slice(0, 3) + " " + date.getUTCDate()
+    + " " + monthNames[date.getUTCMonth()].slice(0, 3);
+}
+function isoWeek(monday: string): number {
+  const thursday = civilDate(plusDays(monday, 3));
+  const yearStart = Date.UTC(thursday.getUTCFullYear(), 0, 1);
+  return Math.floor((thursday.getTime() - yearStart) / (7 * 86400000)) + 1;
+}
 function mockRows(): Occurrence[] {
   return [
     { date: today, time: "09:00", title: "Coffee with Bilbo", allDay: false },
@@ -110,26 +120,31 @@ function box(parent: LvObject, x: number, y: number, w: number, h: number, backg
 }
 
 function label(parent: LvObject, text: string, x: number, y: number, w: number,
-  color = black, title = false): LvObject {
+  color = black, style: "body" | "bold" | "title" = "body"): LvObject {
   const object = lv.lv_label_create(parent);
   lv.lv_obj_set_pos(object, x, y);
-  lv.lv_obj_set_size(object, w, title ? 58 : 40);
+  lv.lv_obj_set_size(object, w, style === "title" ? 58 : 40);
   lv.lv_obj_set_style_text_color(object, color, 0);
   lv.lv_label_set_long_mode(object, native.DOT);
   lv.lv_label_set_text(object, text);
-  if (title) native.titleFont(object);
+  if (style === "title") native.titleFont(object);
+  else if (style === "bold") native.boldFont24(object);
   else native.font24(object);
   return object;
 }
 
 function button(parent: LvObject, caption: string, x: number, y: number,
-  w: number, h: number, action: () => void, active = false): void {
+  w: number, h: number, action: () => void, active = false, secondary?: string): void {
   const control = box(parent, x, y, w, h, active ? black : white);
   lv.lv_obj_set_style_border_width(control, 2, 0);
   lv.lv_obj_set_style_border_color(control, black, 0);
   lv.lv_obj_add_flag(control, native.CLICKABLE);
-  const text = label(control, caption, 0, Math.floor((h - 28) / 2), w - 4, active ? white : black);
+  const text = label(control, caption, 0, Math.floor((h - (secondary ? 56 : 28)) / 2), w - 4, active ? white : black, active ? "bold" : "body");
   lv.lv_obj_set_style_text_align(text, 2, 0);
+  if (secondary) {
+    const subtext = label(control, secondary, 0, Math.floor(h / 2), w - 4, black, "bold");
+    lv.lv_obj_set_style_text_align(subtext, 2, 0);
+  }
   native.on(control, native.CLICKED, action);
 }
 
@@ -236,23 +251,34 @@ function eventList(parent: LvObject): void {
     let status = "No events";
     if (coverage === "missing") status = missingCalendarMessage();
     else if (coverage === "outside") status = view === "Day" ? "Date not loaded" : "Dates not loaded";
-    label(parent, status, 12, 340, layoutWidth, muted, true);
+    label(parent, status, 12, 340, layoutWidth, muted, "title");
     return;
   }
   const first = page * itemsPerPage;
   const visible = events.slice(first, first + itemsPerPage);
+  let previousWeekStart: string | undefined;
   visible.forEach((event, index) => {
     const y = 302 + index * 101;
     box(parent, 0, y, layoutWidth, 2, rule);
     const time = event.utcOffset ? event.time + " " + event.utcOffset : event.time;
     const detail = time || (event.allDay ? "All day" : "Continues");
     if (view === "Agenda") {
-      label(parent, dateTitle(event.date), 12, y + 21, 250, muted);
+      const weekday = civilDate(event.date).getUTCDay() || 7;
+      const weekStart = plusDays(event.date, 1 - weekday);
+      if (weekStart !== previousWeekStart) {
+        const badge = box(parent, layoutWidth - 134, y - 15, 134, 31, black);
+        const weekLabel = label(badge, "Week " + isoWeek(weekStart), 0, -3, 134, white, "bold");
+        lv.lv_obj_set_style_text_align(weekLabel, 2, 0);
+      }
+      previousWeekStart = weekStart;
+      const isToday = event.date === today;
+      const dateLabel = isToday ? "Today, " + shortDateTitle(today) : dateTitle(event.date);
+      label(parent, dateLabel, 12, y + 21, 250, isToday ? black : muted);
       label(parent, detail, 12, y + 50, 250, muted);
     } else {
       label(parent, detail, 12, y + 34, 250, muted);
     }
-    label(parent, event.title, 278, y + 34, layoutWidth - 288);
+    label(parent, event.title, 278, y + 34, layoutWidth - 288, black, view === "Agenda" ? "body" : "bold");
   });
   if (last > 0) {
     label(parent, "Page " + (page + 1) + " of " + (last + 1), 424, 1235, 250, muted);
@@ -300,15 +326,17 @@ function appFrame(): void {
   views.forEach((item, index) => button(body, item, index * 201, 42, 186, 72,
     () => setView(item), view === item));
   batteryIndicator(body);
-  button(body, "Today", 806, 42, 186, 72, goToday);
+  button(body, "Today", 806, 42, 186, 72, goToday, false, shortDateTitle(today));
   const date = civilDate(selected);
   const title = view === "Month" ? monthNames[date.getUTCMonth()] + " " + date.getUTCFullYear()
     : view === "Day" ? weekdayNames[date.getUTCDay()] + ", " + dateTitle(selected) : "Agenda";
-  label(body, title, 0, 164, 660, black, true);
+  label(body, title, 0, 164, 660, black, "title");
   if (view === "Agenda") {
     const snapshot = snapshots.snapshot;
-    const subtitle = snapshot && selected < snapshot.start
-      ? "Loaded from " + dateTitle(snapshot.start) : "From " + dateTitle(selected);
+    const loadedFrom = snapshot && selected < snapshot.start ? snapshot.start : null;
+    const startsToday = !loadedFrom && selected === today;
+    const subtitle = loadedFrom ? "Loaded from " + shortDateTitle(loadedFrom)
+      : startsToday ? "From today" : "From " + shortDateTitle(selected);
     label(body, subtitle, 0, 232, 670, muted);
   }
   if (view === "Month") monthGrid(body);

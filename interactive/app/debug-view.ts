@@ -48,7 +48,7 @@ function captureDebugReadings(): void {
 }
 
 function showDebugView(parent: LvObject, sections: DiagnosticsSection[]): void {
-  label(parent, "Diagnostics", 0, 42, 650, black, true);
+  label(parent, "Diagnostics", 0, 42, 650, black, "title");
   let y = 145;
   for (const section of sections) {
     box(parent, 0, y, layoutWidth, 2, rule);
