@@ -36,5 +36,7 @@ declare const native: {
   remoteEnabled(): boolean;
   syncNow(): boolean;
   battery(): { percent: number; status: string } | null;
+  frontLight(): { level: number; maximum: number } | null;
+  setFrontLight(level: number): number | null;
   diagnostics(): CalendarDiagnostics;
 };

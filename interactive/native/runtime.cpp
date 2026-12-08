@@ -6,14 +6,19 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
+#ifdef CALENDAR_KINDLE
+#include <unistd.h>
+#endif
 
 namespace {
 JSRuntime *runtime;
@@ -22,6 +27,19 @@ JSValue globals, frame, swipe, sync_callback, app_wait;
 JSClassID object_class;
 std::unordered_map<lv_obj_t *, JSValue> objects;
 const auto runtime_started = std::chrono::steady_clock::now();
+
+#ifdef CALENDAR_KINDLE
+std::optional<int> read_power_property(const char *property) {
+    const std::string command = std::string("/bin/busybox timeout -s KILL 1 "
+        "/usr/bin/lipc-get-prop com.lab126.powerd ") + property + " 2>/dev/null";
+    FILE *pipe = popen(command.c_str(), "r");
+    if (!pipe) return std::nullopt;
+    int value;
+    const bool read = fscanf(pipe, "%d", &value) == 1;
+    if (pclose(pipe) != 0 || !read) return std::nullopt;
+    return value;
+}
+#endif
 
 void print_exception() {
     JSValue error = JS_GetException(context);
@@ -173,6 +191,41 @@ void register_api() {
         return JS_NULL;
 #endif
     }, 0);
+    add(ext, "frontLight", [](JSContext *ctx, JSValueConst, int, JSValueConst *) {
+#ifdef CALENDAR_KINDLE
+        if (access("/usr/bin/lipc-get-prop", X_OK) || access("/usr/bin/lipc-set-prop", X_OK))
+            return JS_NULL;
+        const auto maximum = read_power_property("flMaxIntensity");
+        const auto level = read_power_property("flIntensity");
+        if (!maximum || *maximum <= 0 || !level || *level < 0 || *level > *maximum)
+            return JS_NULL;
+        JSValue result = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, result, "level", JS_NewInt32(ctx, *level));
+        JS_SetPropertyStr(ctx, result, "maximum", JS_NewInt32(ctx, *maximum));
+        return result;
+#else
+        return JS_NULL;
+#endif
+    }, 0);
+    add(ext, "setFrontLight", [](JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+        Arguments args(ctx, argc, argv, 1);
+        const auto level = args.integer(0);
+        if (!args.ok) return JS_EXCEPTION;
+#ifdef CALENDAR_KINDLE
+        const auto maximum = read_power_property("flMaxIntensity");
+        if (!maximum || level < 0 || level > *maximum) return JS_NULL;
+        const auto command = "/bin/busybox timeout -s KILL 1 "
+            "/usr/bin/lipc-set-prop com.lab126.powerd flIntensity " + std::to_string(level)
+            + " >/dev/null 2>&1";
+        if (std::system(command.c_str()) != 0) return JS_NULL;
+        const auto confirmed = read_power_property("flIntensity");
+        if (confirmed && *confirmed >= 0 && *confirmed <= *maximum)
+            return JS_NewInt32(ctx, *confirmed);
+#else
+        (void)level;
+#endif
+        return JS_NULL;
+    }, 1);
     add(ext, "on", on, 3);
     add(ext, "diagnostics", diagnostics, 0);
     add(ext, "quit", [](JSContext *, JSValueConst, int, JSValueConst *) {

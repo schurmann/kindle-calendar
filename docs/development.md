@@ -53,6 +53,8 @@ Run `make -C interactive qemu-preview` from the repository root. This requires `
 
 The Kindle top bar shows the remaining battery charge. It reads capacity during calendar redraws, including navigation and sync completion. Desktop and headless omit the indicator when battery data is unavailable.
 
+On Kindles that expose front-light control, tap **Light**, then use **Dimmer** and **Brighter** to adjust the level. **Done** returns to the current view and page. The control reads the supported range and confirms changes through the Kindle power service.
+
 The calendar's Montserrat font is generated from the TTF and SIL Open Font License material in the pinned LVGL archive. It includes Swedish letters and other Latin glyphs, plus common punctuation. Emoji fonts are outside this subset.
 
 ## Hidden Kindle diagnostics

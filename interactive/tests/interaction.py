@@ -35,6 +35,49 @@ def swipe(x1, y1, x2, y2):
 
 
 class CalendarTest(unittest.TestCase):
+    def test_front_light_panel(self):
+        with tempfile.TemporaryDirectory() as path:
+            script = Path(path) / "light.js"
+            script.write_bytes(b"""
+let lightLevel = 0;
+native.frontLight = () => ({ level: lightLevel, maximum: 1 });
+native.setFrontLight = level => {
+    if (level < 0 || level > 1) throw Error("Light level out of range");
+    lightLevel = level;
+    return lightLevel;
+};
+""" + Path(SCRIPT).read_bytes())
+
+            def shot(name):
+                return f"shot {path}/{name}.pgm\n"
+
+            commands = (
+                tap(938, 1240) + shot("page-two")
+                + tap(610, 75) + shot("minimum")
+                + tap(285, 645) + shot("still-minimum")
+                + tap(780, 645) + shot("maximum")
+                + tap(780, 645) + shot("still-maximum")
+                + swipe(680, 590, 680, 775)
+                + tap(285, 645) + shot("back-to-minimum")
+                + tap(780, 825) + shot("restored")
+                + "quit\n"
+            )
+            result = subprocess.run(
+                BINARY + ["--headless", str(script)], input=commands, env=environment(),
+                check=True, text=True, capture_output=True, timeout=30,
+            )
+            self.assertEqual(result.stderr, "")
+
+            def image(name):
+                return (Path(path) / f"{name}.pgm").read_bytes()
+
+            self.assertNotEqual(image("page-two"), image("minimum"))
+            self.assertNotEqual(image("minimum"), image("maximum"))
+            self.assertEqual(image("minimum"), image("still-minimum"))
+            self.assertEqual(image("maximum"), image("still-maximum"))
+            self.assertEqual(image("minimum"), image("back-to-minimum"))
+            self.assertEqual(image("page-two"), image("restored"))
+
     def test_screens_and_navigation(self):
         with tempfile.TemporaryDirectory() as path:
             def shot(name):

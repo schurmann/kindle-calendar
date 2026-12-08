@@ -25,6 +25,9 @@ let batteryAvailable = false;
 let debugReadings: DiagnosticsSection[] | null = null;
 let lastSyncSuccess = 0;
 let invalidSnapshot = false;
+let light = native.frontLight();
+let lightOpen = false;
+let lightError = "";
 
 function civilDate(value: string): Date { return new Date(value + "T00:00:00Z"); }
 function iso(date: Date): string { return date.toISOString().slice(0, 10); }
@@ -134,18 +137,21 @@ function label(parent: LvObject, text: string, x: number, y: number, w: number,
 }
 
 function button(parent: LvObject, caption: string, x: number, y: number,
-  w: number, h: number, action: () => void, active = false, secondary?: string): void {
+  w: number, h: number, action: (() => void) | null, active = false, secondary?: string): void {
   const control = box(parent, x, y, w, h, active ? black : white);
   lv.lv_obj_set_style_border_width(control, 2, 0);
-  lv.lv_obj_set_style_border_color(control, black, 0);
-  lv.lv_obj_add_flag(control, native.CLICKABLE);
-  const text = label(control, caption, 0, Math.floor((h - (secondary ? 56 : 28)) / 2), w - 4, active ? white : black, active ? "bold" : "body");
+  lv.lv_obj_set_style_border_color(control, action ? black : rule, 0);
+  const color = active ? white : action ? black : rule;
+  const text = label(control, caption, 0, Math.floor((h - (secondary ? 56 : 28)) / 2), w - 4, color, active ? "bold" : "body");
   lv.lv_obj_set_style_text_align(text, 2, 0);
   if (secondary) {
     const subtext = label(control, secondary, 0, Math.floor(h / 2), w - 4, black, "bold");
     lv.lv_obj_set_style_text_align(subtext, 2, 0);
   }
-  native.on(control, native.CLICKED, action);
+  if (action) {
+    lv.lv_obj_add_flag(control, native.CLICKABLE);
+    native.on(control, native.CLICKED, action);
+  }
 }
 
 function setView(next: View): void {
@@ -190,7 +196,7 @@ function scroll(delta: number): void {
   if (next !== page) { page = next; redraw = true; }
 }
 function appSwipe(x: number, y: number): void {
-  if (debugReadings) return;
+  if (debugReadings || lightOpen) return;
   if (Math.abs(x) > Math.abs(y)) changePage(x < 0 ? 1 : -1);
   else scroll(y < 0 ? 1 : -1);
 }
@@ -287,11 +293,11 @@ function eventList(parent: LvObject): void {
   }
 }
 
-function batteryIndicator(parent: LvObject): void {
+function batteryIndicator(parent: LvObject, x: number): void {
   const battery = native.battery();
   batteryAvailable = battery !== null;
   if (!battery) return;
-  const control = box(parent, 603, 42, 186, 72, white);
+  const control = box(parent, x, 42, light ? 155 : 186, 72, white);
   lv.lv_obj_add_flag(control, native.CLICKABLE);
   native.on(control, native.LONG_PRESSED, captureDebugReadings);
   const outline = box(control, 13, 24, 49, 24, white);
@@ -301,6 +307,43 @@ function batteryIndicator(parent: LvObject): void {
   const fill = Math.round(41 * battery.percent / 100);
   if (fill > 0) box(control, 17, 28, fill, 16, black);
   label(control, battery.percent + "%", 80, 23, 106);
+}
+
+function openLight(): void {
+  const current = native.frontLight();
+  lightError = current ? "" : "Couldn't read the front light";
+  if (current) light = current;
+  lightOpen = true;
+  redraw = true;
+}
+
+function adjustLight(delta: number): void {
+  if (!light) return;
+  const requested = light.level + delta;
+  const confirmed = native.setFrontLight(requested);
+  lightError = confirmed === requested ? "" : "Couldn't set the requested level";
+  if (confirmed !== null) light.level = confirmed;
+  redraw = true;
+}
+
+function lightPanel(screen: LvObject): void {
+  if (!light || !lightOpen) return;
+  const overlay = box(screen, 0, 0, 1072, 1448, black);
+  lv.lv_obj_set_style_bg_opa(overlay, 68, 0);
+  lv.lv_obj_add_flag(overlay, native.CLICKABLE);
+  const panel = box(overlay, 176, 466, 720, 440, white);
+  lv.lv_obj_set_style_border_width(panel, 2, 0);
+  label(panel, "Front light", 36, 34, 640, black, "title");
+  const readable = lightError !== "Couldn't read the front light";
+  button(panel, "Dimmer", 36, 133, 152, 100, readable && light.level > 0 ? () => adjustLight(-1) : null);
+  const level = readable ? (light.level === 0 ? "Minimum" : String(light.level)) + " / " + light.maximum : "Unavailable";
+  lv.lv_obj_set_style_text_align(label(panel, level, 202, 152, 312, black, "title"), 2, 0);
+  button(panel, "Brighter", 528, 133, 152, 100, readable && light.level < light.maximum ? () => adjustLight(1) : null);
+  if (lightError) label(panel, lightError, 36, 258, 640, muted);
+  button(panel, "Done", 528, 326, 152, 74, () => {
+    lightOpen = false;
+    redraw = true;
+  });
 }
 
 function appFrame(): void {
@@ -323,9 +366,10 @@ function appFrame(): void {
     return;
   }
   const views: View[] = ["Month", "Day", "Agenda"];
-  views.forEach((item, index) => button(body, item, index * 201, 42, 186, 72,
+  views.forEach((item, index) => button(body, item, index * (light ? 174 : 201), 42, light ? 158 : 186, 72,
     () => setView(item), view === item));
-  batteryIndicator(body);
+  if (light) button(body, "Light", 524, 42, 100, 72, openLight);
+  batteryIndicator(body, light ? 640 : 603);
   button(body, "Today", 806, 42, 186, 72, goToday, false, shortDateTitle(today));
   const date = civilDate(selected);
   const title = view === "Month" ? monthNames[date.getUTCMonth()] + " " + date.getUTCFullYear()
@@ -366,5 +410,6 @@ function appFrame(): void {
     }
     if (status) label(body, status, 230, 1345, 370, muted);
   }
+  lightPanel(screen);
 }
 appFrame();

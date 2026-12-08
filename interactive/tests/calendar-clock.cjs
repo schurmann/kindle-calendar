@@ -25,6 +25,7 @@ const context = vm.createContext({
   }, { get: (target, key) => target[key] ?? (() => ({})) }),
   native: {
     battery: () => ({ percent: 38, status: "Discharging" }),
+    frontLight: () => null,
     wallTime: () => new Date(now).toISOString().slice(0, 10),
     remoteEnabled: () => true,
     readCache: () => null,
