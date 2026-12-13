@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { loadCalendarSnapshot } from "./calendar-snapshot";
 import { logger } from "./logger";
+import { registerTelemetry } from "./telemetry";
 
 const app = new Hono();
 
@@ -13,6 +14,8 @@ app.get("/api/v1/calendar", async (c) => {
   c.header("Cache-Control", "private, no-store");
   return c.json(await loadCalendarSnapshot());
 });
+
+registerTelemetry(app, process.env);
 
 export default {
   fetch: app.fetch,

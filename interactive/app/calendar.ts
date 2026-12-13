@@ -99,15 +99,16 @@ function appWait(): number {
   return Math.max(0, refreshAt - Date.now());
 }
 
-function appSync(json: string | null): void {
+function appSync(json: string | null): boolean {
   if (batteryAvailable || syncPending) redraw = true;
   syncPending = false;
   const now = Date.now();
-  const changed = snapshots.receive(json);
-  invalidSnapshot = json !== null && snapshots.status === "offline";
-  if (snapshots.status === "saved" || snapshots.status === "unsaved") lastSyncSuccess = now;
+  const { changed, accepted } = snapshots.receive(json);
+  invalidSnapshot = json !== null && !accepted;
+  if (accepted) lastSyncSuccess = now;
   if (now >= refreshAt || changed) redraw = true;
   updateCalendarClock(now, native.wallTime());
+  return accepted;
 }
 
 function box(parent: LvObject, x: number, y: number, w: number, h: number, background: number): LvObject {

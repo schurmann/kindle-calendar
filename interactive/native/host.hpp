@@ -1,5 +1,6 @@
 #pragma once
 
+#include "activity.hpp"
 #include <lvgl.h>
 #include <chrono>
 #include <ctime>
@@ -15,6 +16,7 @@ struct DisplayDiagnostics {
 };
 
 extern DisplayDiagnostics display_diagnostics;
+extern Activity activity;
 
 void start_app(const char *script, bool manage_sync_wifi);
 void stop_app();

@@ -42,3 +42,7 @@ On the physical PW3 running Linux 3.0.35-lab126, `rtcwake -d /dev/rtc1 -m mem -s
 With automatic sleep enabled and Wi-Fi initially on, the physical Kindle fetched at startup, then completed two RTC wakes and two more successful syncs. Neither scheduled wake forced a full refresh. This short trial used a five-second idle timeout and a 22-second sync interval. With Wi-Fi initially off, a second trial used a 26-second sync interval. The Kindle reconnected and fetched at startup and after an RTC wake, then restored both Wi-Fi properties to off. The firmware needed a brief retry to confirm the restored settings.
 
 On the physical PW3, the difference between the boot and monotonic clocks briefly fell from 417398 ms to 413102 ms while awake. Its recovery appeared in the log as `wake early asleep_ms=4296` followed by a full refresh with zero changed writes. Each false wake also reset the active touch. The backend now keeps the largest observed total sleep time. With event mode restored and that fix installed, the device logged no resume refreshes in the first 30 seconds, down from four in a four-second sample.
+
+## Optional telemetry
+
+See [battery telemetry and Grafana](telemetry.md) for private server storage, credentials, the read-only PW3 check and a 48–72 hour light-level-5 trial. The telemetry build still needs a device run.

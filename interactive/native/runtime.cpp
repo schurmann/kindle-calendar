@@ -1,5 +1,6 @@
 #include "runtime_api.hpp"
 #include "sync.hpp"
+#include "battery.hpp"
 
 #include <quickjs.h>
 
@@ -28,7 +29,6 @@ JSValue globals, frame, swipe, sync_callback, app_wait;
 JSClassID object_class;
 std::unordered_map<lv_obj_t *, JSValue> objects;
 using Clock = std::chrono::steady_clock;
-const auto runtime_started = Clock::now();
 
 #ifdef CALENDAR_KINDLE
 bool lipc_available() {
@@ -56,40 +56,37 @@ bool write_lipc_int(const char *service, const char *property, int value) {
 constexpr const char *wireless_service = "com.lab126.cmd";
 constexpr const char *wifi_service = "com.lab126.wifid";
 constexpr auto wifi_session_duration = std::chrono::minutes(10);
-struct WifiSettings { int wireless, wifi; };
-std::optional<WifiSettings> previous_wifi;
 std::optional<Clock::time_point> wifi_session_until, wifi_connect_until;
 Clock::time_point wifi_restore_at{}, wifi_check_at{};
 bool wifi_restore_failed = false;
 bool manage_wifi_for_sync = false;
 
 bool restore_wifi() {
-    if (!previous_wifi) return true;
+    if (!activity.previous_wifi) return true;
     // Restore in reverse order. Changing the master switch can also change wifid.
-    const auto [wireless, wifi] = *previous_wifi;
-    if (read_lipc_int(wifi_service, "enable") != wifi)
-        write_lipc_int(wifi_service, "enable", wifi);
-    if (read_lipc_int(wireless_service, "wirelessEnable") != wireless)
-        write_lipc_int(wireless_service, "wirelessEnable", wireless);
+    const auto &prior = *activity.previous_wifi;
+    if (read_lipc_int(wifi_service, "enable") != prior.wifi)
+        write_lipc_int(wifi_service, "enable", prior.wifi);
+    if (read_lipc_int(wireless_service, "wirelessEnable") != prior.wireless)
+        write_lipc_int(wireless_service, "wirelessEnable", prior.wireless);
     const bool was_retrying = wifi_restore_failed;
-    wifi_restore_failed = read_lipc_int(wireless_service, "wirelessEnable") != wireless
-        || read_lipc_int(wifi_service, "enable") != wifi;
+    const auto wireless = read_lipc_int(wireless_service, "wirelessEnable");
+    const auto wifi = wireless == prior.wireless ? read_lipc_int(wifi_service, "enable") : std::nullopt;
+    wifi_restore_failed = !activity.confirm_restoration(wireless, wifi, Clock::now());
     if (wifi_restore_failed) {
         if (!was_retrying) std::cerr << "Wi-Fi settings have not settled; retrying restoration\n";
         wifi_restore_at = Clock::now() + std::chrono::seconds(was_retrying ? 30 : 1);
-    } else {
-        previous_wifi.reset();
     }
     return !wifi_restore_failed;
 }
 
 bool enable_wifi() {
-    if (previous_wifi && !wifi_restore_failed) return true;
+    if (activity.previous_wifi && !wifi_restore_failed) return true;
     if (!lipc_available()) return false;
     const auto wireless = read_lipc_int(wireless_service, "wirelessEnable");
     const auto wifi = read_lipc_int(wifi_service, "enable");
     if (!wireless || (*wireless != 0 && *wireless != 1) || !wifi || (*wifi != 0 && *wifi != 1)) return false;
-    if (!previous_wifi) previous_wifi = {*wireless, *wifi};
+    activity.acquire_wifi(*wireless, *wifi, Clock::now());
     if ((!*wireless && !write_lipc_int(wireless_service, "wirelessEnable", 1))
         || (!*wifi && !write_lipc_int(wifi_service, "enable", 1))
         || read_lipc_int(wireless_service, "wirelessEnable") != 1
@@ -102,20 +99,20 @@ bool enable_wifi() {
     return true;
 }
 
-bool wifi_ready_for_sync() {
-    if (!manage_wifi_for_sync) return true;
+SyncAccess sync_access() {
+    if (!manage_wifi_for_sync) return SyncAccess::Connected;
     if (sync_wait_ms() != 0) {
         wifi_connect_until.reset();
-        return true;
+        return SyncAccess::Wait;
     }
     auto now = Clock::now();
     if (!wifi_connect_until) {
-        if (!enable_wifi()) return true; // Let curl report the transport failure.
+        if (!enable_wifi()) return SyncAccess::CalendarOnly; // Let curl report the transport failure.
         now = Clock::now();
         wifi_connect_until = now + std::chrono::seconds(15);
         wifi_check_at = now;
     }
-    if (now < wifi_check_at) return false;
+    if (now < wifi_check_at) return SyncAccess::Wait;
     FILE *pipe = popen("/bin/busybox timeout -s KILL 1 "
         "/usr/bin/lipc-get-prop com.lab126.wifid cmState 2>/dev/null", "r");
     bool connected = false;
@@ -126,10 +123,10 @@ bool wifi_ready_for_sync() {
     }
     if (connected || Clock::now() >= *wifi_connect_until) {
         wifi_connect_until.reset();
-        return true;
+        return connected ? SyncAccess::Connected : SyncAccess::CalendarOnly;
     }
     wifi_check_at = std::min(*wifi_connect_until, Clock::now() + std::chrono::seconds(1));
-    return false;
+    return SyncAccess::Wait;
 }
 #endif
 
@@ -178,11 +175,13 @@ void add(JSValue object, const char *name, JSCFunction *function, int arguments)
 namespace {
 #include "lvgl-bindings.inc"
 
-void call(JSValue function, int count = 0, JSValue *arguments = nullptr) {
-    if (!JS_IsFunction(context, function)) return;
+bool call(JSValue function, int count = 0, JSValue *arguments = nullptr) {
+    if (!JS_IsFunction(context, function)) return false;
     JSValue result = JS_Call(context, function, globals, count, arguments);
     if (JS_IsException(result)) print_exception();
+    const bool accepted = JS_IsBool(result) && JS_ToBool(context, result);
     JS_FreeValue(context, result);
+    return accepted;
 }
 
 JSValue on(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
@@ -220,8 +219,8 @@ JSValue diagnostics(JSContext *ctx, JSValueConst, int, JSValueConst *) {
     const char *zone = std::getenv("TZ");
     string("localTime", clock);
     string("localZone", zone && *zone ? zone : "System default");
-    number("awakeSeconds", std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::steady_clock::now() - runtime_started).count());
+    number("awakeSeconds", activity.awake_ms(Clock::now()) / 1000);
+    number("asleepSeconds", activity.asleep_ms / 1000);
     JS_SetPropertyStr(ctx, result, "screensaverInhibited",
         JS_NewBool(ctx, std::getenv("CALENDAR_SCREENSAVER_INHIBITED") != nullptr));
     const auto sync = sync_diagnostics();
@@ -272,16 +271,12 @@ void register_api() {
     }, 0);
     add(ext, "battery", [](JSContext *ctx, JSValueConst, int, JSValueConst *) {
 #ifdef CALENDAR_KINDLE
-        const char *path = "/sys/class/power_supply/max77696-battery/";
-        std::ifstream capacity(std::string(path) + "capacity");
-        int percent;
-        if (!(capacity >> percent) || percent < 0 || percent > 100) return JS_NULL;
-        std::ifstream status(std::string(path) + "status");
-        std::string state;
-        std::getline(status, state);
+        const auto battery = read_battery(false);
+        if (!battery.percent) return JS_NULL;
         JSValue result = JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx, result, "percent", JS_NewInt32(ctx, percent));
-        JS_SetPropertyStr(ctx, result, "status", JS_NewString(ctx, state.empty() ? "Unknown" : state.c_str()));
+        JS_SetPropertyStr(ctx, result, "percent", JS_NewInt32(ctx, *battery.percent));
+        JS_SetPropertyStr(ctx, result, "status",
+            JS_NewString(ctx, battery.status.empty() ? "Unknown" : battery.status.c_str()));
         return result;
 #else
         return JS_NULL;
@@ -289,12 +284,14 @@ void register_api() {
     }, 0);
     add(ext, "frontLight", [](JSContext *ctx, JSValueConst, int, JSValueConst *) {
 #ifdef CALENDAR_KINDLE
+        activity.light.reset();
         if (!lipc_available()) return JS_NULL;
         const auto maximum = read_lipc_int("com.lab126.powerd", "flMaxIntensity");
         const auto level = read_lipc_int("com.lab126.powerd", "flIntensity");
         if (!maximum || *maximum <= 0 || !level || *level < 0 || *level > *maximum)
             return JS_NULL;
         JSValue result = JS_NewObject(ctx);
+        activity.light = level;
         JS_SetPropertyStr(ctx, result, "level", JS_NewInt32(ctx, *level));
         JS_SetPropertyStr(ctx, result, "maximum", JS_NewInt32(ctx, *maximum));
         return result;
@@ -311,8 +308,11 @@ void register_api() {
         if (!maximum || level < 0 || level > *maximum) return JS_NULL;
         if (!write_lipc_int("com.lab126.powerd", "flIntensity", level)) return JS_NULL;
         const auto confirmed = read_lipc_int("com.lab126.powerd", "flIntensity");
-        if (confirmed && *confirmed >= 0 && *confirmed <= *maximum)
+        if (confirmed && *confirmed >= 0 && *confirmed <= *maximum) {
+            activity.light = confirmed;
             return JS_NewInt32(ctx, *confirmed);
+        }
+        activity.light.reset();
 #else
         (void)level;
 #endif
@@ -401,19 +401,21 @@ void start_app(const char *script, bool manage_sync_wifi) {
 }
 
 void service_app() {
-    bool allow_fetch = true;
 #ifdef CALENDAR_KINDLE
-    allow_fetch = wifi_ready_for_sync();
+    const auto access = sync_access();
+#else
+    const auto access = SyncAccess::Connected;
 #endif
     service_sync([](const std::optional<std::string> &snapshot) {
         JSValue value = snapshot ? JS_NewStringLen(context, snapshot->data(), snapshot->size()) : JS_NULL;
-        call(sync_callback, 1, &value);
+        const bool accepted = call(sync_callback, 1, &value);
         JS_FreeValue(context, value);
-    }, allow_fetch);
+        return accepted;
+    }, access);
 #ifdef CALENDAR_KINDLE
     const auto now = Clock::now();
     if (wifi_session_until && now >= *wifi_session_until) wifi_session_until.reset();
-    if (previous_wifi && !wifi_session_until && !wifi_connect_until && !sync_in_flight() && now >= wifi_restore_at)
+    if (activity.previous_wifi && !wifi_session_until && !wifi_connect_until && !sync_in_flight() && now >= wifi_restore_at)
         restore_wifi();
 #endif
     call(frame);
@@ -430,7 +432,7 @@ int app_wait_ms() {
     if (wifi_session_until) {
         const int wifi_wait = wait_until(*wifi_session_until);
         delay = delay < 0 ? wifi_wait : std::min(delay, wifi_wait);
-    } else if (previous_wifi && !wifi_connect_until && !sync_in_flight()) {
+    } else if (activity.previous_wifi && !wifi_connect_until && !sync_in_flight()) {
         const int wifi_wait = wait_until(wifi_restore_at);
         delay = delay < 0 ? wifi_wait : std::min(delay, wifi_wait);
     }
@@ -446,7 +448,7 @@ int app_wait_ms() {
 
 bool app_can_suspend() {
 #ifdef CALENDAR_KINDLE
-    if (previous_wifi) return false;
+    if (activity.previous_wifi) return false;
 #endif
     return !sync_in_flight();
 }

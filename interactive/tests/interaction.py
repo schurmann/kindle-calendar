@@ -21,7 +21,7 @@ GOLDEN = {
 
 def environment(**settings):
     env = os.environ.copy()
-    for key in ("CALENDAR_API_URL", "CALENDAR_CACHE", "CALENDAR_NETRC", "CALENDAR_SYNC_QUIET_HOURS"):
+    for key in ("CALENDAR_API_URL", "CALENDAR_CACHE", "CALENDAR_NETRC", "CALENDAR_TELEMETRY", "CALENDAR_SYNC_QUIET_HOURS"):
         env.pop(key, None)
     return dict(env, CALENDAR_TEST_NOW=DATE, **settings)
 
@@ -191,8 +191,17 @@ lv.lv_label_set_text(text, "Åsa äter öl · åäö ÅÄÖ");
                        end="2027-01-01", generatedAt="2026-12-07T08:00:00Z", occurrences=[])
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(self.path)
+                self.send_response(204)
+                self.end_headers()
+
             def do_GET(self):
                 requests.append(self.path)
+                for _ in range(100):
+                    if "/api/v1/telemetry" in requests:
+                        break
+                    time.sleep(0.01)
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(json.dumps(payload).encode())
@@ -211,6 +220,7 @@ if (untilMorning < 6 * 3600 || untilMorning > 8 * 3600)
     throw Error("Automatic sync should be scheduled for morning");
 """)
             env = environment(TZ=f"QHT-{23 - time.gmtime().tm_hour}", CALENDAR_CACHE=str(cache),
+                              CALENDAR_TELEMETRY="1",
                               CALENDAR_SYNC_QUIET_HOURS="22:00-07:00", CALENDAR_SYNC_SECONDS="1",
                               CALENDAR_API_URL=f"http://127.0.0.1:{server.server_port}/api/v1/calendar",
                               NO_PROXY="127.0.0.1")
@@ -238,10 +248,94 @@ if (untilMorning < 6 * 3600 || untilMorning > 8 * 3600)
                         service()
                         time.sleep(0.25)
                         service()
-                        self.assertEqual(requests, ["/api/v1/calendar"])
+                        self.assertCountEqual(requests, ["/api/v1/calendar", "/api/v1/telemetry"])
                     finally:
                         client.communicate("quit\n", timeout=10)
             finally:
+                server.shutdown()
+                worker.join()
+
+    def test_reports_are_absolute_and_do_not_hold_up_sync(self):
+        reports, paths = [], []
+        release = threading.Event()
+        payload = dict(version=1, timeZone="UTC", today=DATE, start="2026-12-01",
+                       end="2027-01-01", generatedAt="2026-12-07T08:00:00Z", occurrences=[])
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                reports.append((self.path, self.headers.get("Authorization"), json.loads(raw)))
+                if len(reports) == 1:
+                    release.wait(timeout=5)
+                self.send_response(503)
+                self.end_headers()
+
+            def do_GET(self):
+                paths.append((self.path, self.headers.get("Authorization")))
+                # Allow the concurrent upload to arrive even under emulation.
+                for _ in range(100):
+                    if len(reports) >= len(paths):
+                        break
+                    time.sleep(0.01)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"version":99}' if len(paths) == 2 else json.dumps(payload).encode())
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory() as path, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            cache = Path(path) / "snapshot.json"
+            netrc = Path(path) / "netrc"
+            netrc.write_text("machine 127.0.0.1 login test password secret\n")
+            netrc.chmod(0o600)
+            env = environment(CALENDAR_CACHE=str(cache), CALENDAR_NETRC=str(netrc), CALENDAR_TELEMETRY="1",
+                              CALENDAR_API_URL=f"http://127.0.0.1:{server.server_port}/api/v1/calendar",
+                              NO_PROXY="127.0.0.1")
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                with subprocess.Popen(BINARY + ["--headless", SCRIPT], env=env, text=True,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+                    def service(commands=""):
+                        client.stdin.write(commands + "advance 20\nstats\n")
+                        client.stdin.flush()
+                        self.assertTrue(client.stdout.readline().startswith("presentations "))
+
+                    try:
+                        service()
+                        for _ in range(100):
+                            if reports:
+                                break
+                            time.sleep(0.01)
+                        self.assertTrue(reports)
+                        deadline = time.monotonic() + 1.5
+                        while not cache.exists() and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                            service()
+                        self.assertEqual(json.loads(cache.read_text()), payload)
+                        for attempt in (2, 3):
+                            for _ in range(100):
+                                service(tap(725, 1360))
+                                if len(reports) >= attempt:
+                                    break
+                                time.sleep(0.02)
+                            self.assertEqual(len(reports), attempt)
+                        self.assertEqual(paths, [("/api/v1/calendar", "Basic dGVzdDpzZWNyZXQ=")] * 3)
+                        self.assertEqual(json.loads(cache.read_text()), payload)
+                        for i, (url, auth, report) in enumerate(reports):
+                            self.assertEqual(url, "/api/v1/telemetry")
+                            self.assertEqual(auth, "Basic dGVzdDpzZWNyZXQ=")
+                            self.assertEqual(report["seq"], i + 1)
+                            self.assertEqual(report["run"], reports[0][2]["run"])
+                            self.assertEqual((report["success"], report["failure"]), [(0, 0), (1, 0), (1, 1)][i])
+                            self.assertNotIn("percent", report)
+                            self.assertNotIn("occurrences", report)
+                        self.assertGreater(reports[2][2]["syncMs"], reports[1][2]["syncMs"])
+                    finally:
+                        client.communicate("quit\n", timeout=10)
+            finally:
+                release.set()
                 server.shutdown()
                 worker.join()
 

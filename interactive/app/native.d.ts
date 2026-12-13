@@ -2,6 +2,7 @@ type CalendarDiagnostics = {
   localTime: string;
   localZone: string;
   awakeSeconds: number;
+  asleepSeconds: number;
   screensaverInhibited: boolean;
   lastAttempt: number;
   nextSyncSeconds: number;

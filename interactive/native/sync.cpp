@@ -1,4 +1,5 @@
 #include "sync.hpp"
+#include "telemetry.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,10 @@ constexpr size_t max_snapshot = 4 * 1024 * 1024;
 Clock::time_point next;
 bool manual_request = false;
 pid_t child = -1;
+Clock::time_point fetch_started;
+std::string telemetry_url;
+pid_t upload = -1;
+int64_t run_ms = 0, sequence = 0;
 int output = -1;
 const char *url;
 const char *cache_path;
@@ -105,6 +110,71 @@ std::optional<std::string> read_snapshot(int fd) {
     }
 }
 
+std::vector<const char *> curl_arguments(const char *timeout, const char *limit) {
+    std::vector<const char *> args{
+        "curl", "-q", "--fail", "--silent", "--max-time", timeout,
+        "--connect-timeout", "6", "--max-filesize", limit, "--proto", "=https,http", "--globoff"
+    };
+    if (const char *netrc = std::getenv("CALENDAR_NETRC"))
+        args.insert(args.end(), {"--netrc-file", netrc});
+    return args;
+}
+
+void configure_telemetry() {
+    const auto enabled = std::getenv("CALENDAR_TELEMETRY");
+    if (!enabled || std::strcmp(enabled, "1") || !remote_enabled()) return;
+    // Only the canonical sibling endpoint. Never forward a query, credentials
+    // embedded in a URL or redirects to another origin.
+    const std::string_view api(url);
+    const auto prefix = api.substr(0, 8) == "https://" ? 8 : api.substr(0, 7) == "http://" ? 7 : 0;
+    if (!prefix) return;
+    const auto path = api.find_first_of("/?#@", prefix);
+    if (path == std::string_view::npos || path == prefix || api.substr(path) != "/api/v1/calendar") return;
+    telemetry_url = std::string(api.substr(0, path)) + "/api/v1/telemetry";
+    run_ms = std::chrono::duration_cast<std::chrono::milliseconds>(WallClock::now().time_since_epoch()).count();
+}
+
+// A POST never owns a deadline, Wi-Fi or the calendar output descriptor.
+// Reap opportunistically; cancel any unfinished upload when the GET ends.
+void reap_upload(bool cancel) {
+    if (upload <= 0) return;
+    pid_t result;
+    do { result = waitpid(upload, nullptr, WNOHANG); } while (result < 0 && errno == EINTR);
+    if (result != 0) upload = -1;
+    else if (cancel) kill(upload, SIGKILL);
+}
+
+void post_report(const Battery &battery) {
+    const auto body = telemetry_report(run_ms, sequence, battery);
+    auto args = curl_arguments("2", "1024");
+    args.insert(args.end(), {"--output", "/dev/null", "--header", "Content-Type: application/json",
+        "--data-binary", body.c_str(), "--", telemetry_url.c_str(), nullptr});
+#ifdef CALENDAR_KINDLE
+    execvp("curl", const_cast<char **>(args.data()));
+#else
+    if (posix_spawnp(&upload, "curl", nullptr, nullptr, const_cast<char **>(args.data()), environ))
+        upload = -1;
+#endif
+}
+
+void send_telemetry() {
+    if (telemetry_url.empty() || upload > 0) return;
+    ++sequence;
+#ifdef CALENDAR_KINDLE
+    // Read sysfs off the single-threaded Kindle UI path and replace this
+    // child with curl so cancellation covers both phases. Never unwind
+    // into the parent's shutdown handlers (including Wi-Fi restoration).
+    upload = fork();
+    if (upload != 0) return;
+    try {
+        post_report(read_battery(true));
+    } catch (...) {}
+    _exit(127);
+#else
+    post_report({});
+#endif
+}
+
 bool fetch() {
     const char *temporary_dir = std::getenv("TMPDIR");
     std::string path = std::string(temporary_dir ? temporary_dir : "/tmp") + "/kindle-calendar.XXXXXX";
@@ -116,15 +186,8 @@ bool fetch() {
     int error = posix_spawn_file_actions_init(&actions);
     if (!error) {
         error = posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO);
-        std::vector<const char *> args{
-            "curl", "-q", "--fail", "--silent", "--show-error", "--max-time", "20",
-            "--connect-timeout", "6", "--max-filesize", "4194304", "--proto", "=https,http", "--globoff"
-        };
-        if (const char *netrc = std::getenv("CALENDAR_NETRC")) {
-            args.push_back("--netrc-file");
-            args.push_back(netrc);
-        }
-        args.insert(args.end(), {"--", url, nullptr});
+        auto args = curl_arguments("20", "4194304");
+        args.insert(args.end(), {"--show-error", "--", url, nullptr});
         if (!error) error = posix_spawnp(&child, "curl", &actions, nullptr,
             const_cast<char **>(args.data()), environ);
         posix_spawn_file_actions_destroy(&actions);
@@ -159,6 +222,7 @@ void start_sync() {
     const char *interval = std::getenv("CALENDAR_SYNC_SECONDS");
     if (interval) interval_seconds = std::clamp(std::atoi(interval), 1, 86400);
     read_quiet_hours();
+    configure_telemetry();
     next = Clock::now();
 }
 
@@ -214,12 +278,14 @@ bool request_sync() {
     return true;
 }
 
-void service_sync(void (*deliver)(const std::optional<std::string> &), bool allow_fetch) {
+void service_sync(bool (*deliver)(const std::optional<std::string> &), SyncAccess access) {
     if (!remote_enabled()) return;
+    reap_upload(false);
     if (child > 0) {
         int status = 0;
         pid_t completed = waitpid(child, &status, WNOHANG);
         if (completed == 0 || (completed < 0 && errno == EINTR)) return;
+        reap_upload(true);
         std::optional<std::string> snapshot;
         if (completed > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0
             && lseek(output, 0, SEEK_SET) == 0) snapshot = read_snapshot(output);
@@ -231,16 +297,21 @@ void service_sync(void (*deliver)(const std::optional<std::string> &), bool allo
         output = -1;
         child = -1;
         next = Clock::now() + std::chrono::seconds(interval_seconds);
-        deliver(snapshot);
+        const bool accepted = deliver(snapshot);
+        activity.completed_sync(Clock::now() - fetch_started, accepted);
     }
     const auto now = Clock::now();
-    if (allow_fetch && now >= next_attempt(now)) {
+    if (access != SyncAccess::Wait && now >= next_attempt(now)) {
         manual_request = false;
         last_attempt = std::time(nullptr);
-        if (!fetch()) {
+        fetch_started = now;
+        if (fetch()) {
+            if (access == SyncAccess::Connected) send_telemetry();
+        } else {
             last_error = "Could not start the request";
             next = Clock::now() + std::chrono::seconds(interval_seconds);
             deliver(std::nullopt);
+            activity.completed_sync(Clock::now() - fetch_started, false);
         }
     }
 }
@@ -264,6 +335,11 @@ bool sync_in_flight() { return child > 0; }
 void sync_resumed(std::chrono::milliseconds asleep) { next -= asleep; }
 
 void stop_sync() {
+    reap_upload(true);
+    if (upload > 0) {
+        while (waitpid(upload, nullptr, 0) < 0 && errno == EINTR) {}
+        upload = -1;
+    }
     if (child <= 0) return;
     kill(child, SIGKILL);
     while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}

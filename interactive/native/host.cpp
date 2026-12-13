@@ -20,6 +20,7 @@
 #endif
 
 DisplayDiagnostics display_diagnostics;
+Activity activity;
 
 void Region::include(int x, int y) {
     left = std::min(left, x);

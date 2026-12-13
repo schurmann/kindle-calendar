@@ -29,7 +29,7 @@ The ARM headless suite exercises the compiled runtime, screenshots and cache beh
 
 The generator reads the selected C declarations from LVGL headers and emits C++ entry points and TypeScript signatures into `build/`. Add a supported declaration to the allowlist in `tools/generate.py` and rebuild. The upstream JSON metadata can support a broader generator when the additional C types justify it. Pointer lifetime, arrays, events and native buffers still need explicit ownership rules with either source.
 
-The host passes live LVGL object handles to JavaScript and invalidates them on deletion. `native.on` registers LVGL event handlers. Rebuild screens after an event returns, through the optional `appFrame` function. `appSwipe(dx, dy)` opts into discrete swipes. Leaving it out gives LVGL the full pointer stream for native gestures and scrolling. `appSync(json)` receives completed snapshot requests. The month grid demonstrates an application-defined TypeScript component that draws into an LVGL canvas.
+The host passes live LVGL object handles to JavaScript and invalidates them on deletion. `native.on` registers LVGL event handlers. Rebuild screens after an event returns, through the optional `appFrame` function. `appSwipe(dx, dy)` opts into discrete swipes. Leaving it out gives LVGL the full pointer stream for native gestures and scrolling. `appSync(json)` receives completed snapshot requests and returns whether the application accepted the response. A cache write failure still counts as accepted. The month grid demonstrates an application-defined TypeScript component that draws into an LVGL canvas.
 
 A linked extension can implement `register_app_extension` using `native/runtime_api.hpp` and provide TypeScript declarations. Select its C++ filename stem with `APP_EXTENSION`. The calendar's canvas buffer and drawing functions are in `native/calendar_extension.cpp`. Applications run in separate processes and can pass their own JavaScript bundle after the backend argument. Treat installed bundles and extensions as trusted code.
 
@@ -62,3 +62,14 @@ The calendar's Montserrat font is generated from the TTF and SIL Open Font Licen
 Hold the battery indicator for about two seconds. The Diagnostics screen captures sync timing and errors, snapshot coverage and cache state, E Ink refresh counts and the last refresh reason, and battery, awake uptime, wake and clock readings. **Refresh readings** captures a new set of values. **Done** returns to the calendar without resetting its view or page. The diagnostics screen omits credentials and event titles.
 
 On the Kindle, tap **Connect Wi-Fi** to let the firmware reconnect to a saved network for SSH. The session continues after **Done**. The calendar restores the prior Wi-Fi settings after ten minutes, when you tap **End Wi-Fi session**, or on a normal exit. If a sync is in progress when the session ends, restoration waits for it to finish. SSH uses the Kindle's existing SSH server and current IP address.
+
+## Telemetry checks
+
+The server suite covers ingestion, replay, storage and exposition. The host suite also tests PW3 readings, the boot-clock regression, managed Wi-Fi accounting, a stalled upload and quiet hours. For the [dashboard](telemetry.md), run these from the repository root with Prometheus 3 promtool on PATH.
+
+```sh
+promtool check config --syntax-only monitoring/prometheus.yml
+python3 monitoring/test-dashboard.py
+```
+
+The Python check parses the panel queries and exercises them against synthetic scrapes. With telemetry enabled on a local test server, check the unauthenticated scrape using `curl -fsS http://localhost:3000/metrics | promtool check metrics`.

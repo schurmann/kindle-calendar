@@ -58,12 +58,12 @@ function createSnapshotStore(storage: Pick<typeof native, "readCache" | "saveCac
       if (!snapshot) return "missing";
       return date >= snapshot.start && date < snapshot.end ? "available" : "outside";
     },
-    receive(json: string | null): boolean {
+    receive(json: string | null): { changed: boolean; accepted: boolean } {
       const previousStatus = status;
       const next = json === null ? null : readSnapshot(json);
       if (next === null || json === null) {
         status = "offline";
-        return status !== previousStatus;
+        return { changed: status !== previousStatus, accepted: false };
       }
       const changed = !snapshot || snapshot.start !== next.start || snapshot.end !== next.end
         || snapshot.today !== next.today || snapshot.occurrences.length !== next.occurrences.length
@@ -76,7 +76,7 @@ function createSnapshotStore(storage: Pick<typeof native, "readCache" | "saveCac
       saved = storage.saveCache(json);
       status = saved ? "saved" : "unsaved";
       snapshot = next;
-      return changed || status !== previousStatus;
+      return { changed: changed || status !== previousStatus, accepted: true };
     },
   };
 }

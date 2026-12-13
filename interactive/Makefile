@@ -11,6 +11,8 @@ build/deps/ready: tools/dependencies.sh
 headless: build/deps/ready build/calendar.js build/lvgl-bindings.inc $(CALENDAR_FONTS)
 	$(MAKE) -j$(JOBS) -f native/build.mk TARGET=headless build/headless/calendar
 test: headless
+	$(CXX) -std=c++17 -Inative -Ibuild/deps/lvgl -DLV_CONF_INCLUDE_SIMPLE tests/activity.cpp -o build/activity-test
+	build/activity-test
 	TZ=UTC node tests/calendar-clock.cjs
 	python3 tests/interaction.py
 	python3 tests/kindle-lifecycle.py

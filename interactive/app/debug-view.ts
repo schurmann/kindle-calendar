@@ -46,7 +46,7 @@ function captureDebugReadings(): void {
     ] },
     { title: "Device & clock", readings: [
       ["Battery", battery ? battery.percent + "% · " + battery.status : "Unavailable"],
-      ["Awake uptime", diagnosticsDuration(data.awakeSeconds)],
+      ["Awake / asleep", diagnosticsDuration(data.awakeSeconds) + " / " + diagnosticsDuration(data.asleepSeconds)],
       ["Last detected wake", diagnosticsTime(data.lastWake)],
       ["Screensaver", data.screensaverInhibited ? "Inhibited" : "Not inhibited by calendar"],
       ["Kindle time", data.localTime],

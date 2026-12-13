@@ -340,20 +340,13 @@ void run_kindle(const uint8_t *surface, Region &dirty, volatile std::sig_atomic_
     if (probe) return;
     if (ioctl(input.fd, EVIOCGRAB, 1) < 0)
         throw std::runtime_error(std::string("cannot grab touchscreen: ") + std::strerror(errno));
-    auto suspended = suspended_milliseconds();
+    SleepClock suspended{suspended_milliseconds()};
     const auto idle_delay = std::chrono::seconds(idle_seconds);
     auto idle_at = Clock::now() + idle_delay;
     const char *forced_reason = "startup";
-    auto newly_suspended_ms = [&]() {
-        // The PW3 boot clock briefly jumps backwards by ~4.3 s. Total sleep
-        // cannot decrease, so its recovery must not count as another wake.
-        const auto current = std::max(suspended, suspended_milliseconds());
-        const auto asleep = current - suspended;
-        suspended = current;
-        return asleep;
-    };
     auto handle_resume = [&](int64_t asleep, bool scheduled) {
-        if (asleep <= 150) return false;
+        if (!asleep) return false;
+        activity.resumed(asleep, scheduled);
         display_diagnostics.last_wake = std::time(nullptr);
         input.reset(touch);
         if (idle_seconds) app_resumed(std::chrono::milliseconds(asleep));
@@ -394,7 +387,7 @@ void run_kindle(const uint8_t *surface, Region &dirty, volatile std::sig_atomic_
                 const auto before = Clock::now();
                 const bool success = suspend_until_alarm(sleep_seconds);
                 if (stopping) break;
-                const auto asleep = newly_suspended_ms();
+                const auto asleep = suspended.advance(suspended_milliseconds());
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - before)
                     .count() + asleep;
                 const bool scheduled = success && elapsed >= (sleep_seconds - 1) * 1000;
@@ -418,7 +411,7 @@ void run_kindle(const uint8_t *surface, Region &dirty, volatile std::sig_atomic_
         if (stopping) break;
         if (ready < 0 && errno != EINTR) throw std::runtime_error("touch poll failed");
         if (event.revents & (POLLERR | POLLHUP | POLLNVAL)) throw std::runtime_error("touch device disappeared");
-        if (handle_resume(newly_suspended_ms(), false)) continue;
+        if (handle_resume(suspended.advance(suspended_milliseconds()), false)) continue;
         if (ready > 0) {
             idle_at = Clock::now() + idle_delay;
             input.read_events(touch);
