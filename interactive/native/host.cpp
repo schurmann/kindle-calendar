@@ -242,7 +242,7 @@ int main(int argc, char **argv) {
         const bool probe = argc > 1 && std::string(argv[1]) == "--probe";
 #ifdef CALENDAR_KINDLE
         if (probe) {
-            run_kindle(surface.data(), dirty, stopping, touch, process_ui, app_wait_ms, true);
+            run_kindle(surface.data(), dirty, stopping, touch, process_ui, 0, true);
             return 0;
         }
 #else
@@ -256,13 +256,17 @@ int main(int argc, char **argv) {
                 if (app_started) stop_app();
             }
         } session;
-        start_app(argc > 2 ? argv[2] : "build/calendar.js");
+        int idle_seconds = 0;
+#ifdef CALENDAR_KINDLE
+        if (!headless) idle_seconds = kindle_idle_seconds();
+#endif
+        start_app(argc > 2 ? argv[2] : "build/calendar.js", idle_seconds > 0);
         session.app_started = true;
         if (headless) run_headless();
 #ifdef CALENDAR_SDL
         else run_desktop();
 #elif defined(CALENDAR_KINDLE)
-        else run_kindle(surface.data(), dirty, stopping, touch, process_ui, app_wait_ms, false);
+        else run_kindle(surface.data(), dirty, stopping, touch, process_ui, idle_seconds, false);
 #else
         else throw std::runtime_error("select --headless");
 #endif

@@ -21,7 +21,7 @@ GOLDEN = {
 
 def environment(**settings):
     env = os.environ.copy()
-    for key in ("CALENDAR_API_URL", "CALENDAR_CACHE", "CALENDAR_NETRC"):
+    for key in ("CALENDAR_API_URL", "CALENDAR_CACHE", "CALENDAR_NETRC", "CALENDAR_SYNC_QUIET_HOURS"):
         env.pop(key, None)
     return dict(env, CALENDAR_TEST_NOW=DATE, **settings)
 
@@ -122,6 +122,14 @@ let diagnosticReads = 0;
 native.diagnostics = () => ({
     ...realDiagnostics(), awakeSeconds: ++diagnosticReads * 60,
 });
+let wifiSession = "inactive";
+let wifiStartAttempts = 0;
+native.wifiSession = () => wifiSession;
+native.setWifiSession = enabled => {
+    if (enabled && ++wifiStartAttempts === 1) return false;
+    wifiSession = enabled ? "active" : "inactive";
+    return true;
+};
 """ + Path(SCRIPT).read_bytes())
             def shot(name):
                 return f"shot {path}/{name}.pgm\n"
@@ -133,6 +141,9 @@ native.diagnostics = () => ({
                 + "advance 200\nadvance 0\ntouch 675 76 0\n" + shot("diagnostics")
                 + "advance 60000\n" + shot("idle")
                 + tap(160, 1360) + shot("updated")
+                + tap(450, 1360) + shot("wifi-failed")
+                + tap(450, 1360) + shot("wifi-active")
+                + tap(450, 1360) + shot("wifi-ended")
                 + tap(930, 1360) + shot("restored")
                 + "quit\n"
             )
@@ -150,6 +161,9 @@ native.diagnostics = () => ({
             self.assertNotEqual(image("page-two"), image("diagnostics"))
             self.assertEqual(image("diagnostics"), image("idle"))
             self.assertNotEqual(image("diagnostics"), image("updated"))
+            self.assertNotEqual(image("updated"), image("wifi-failed"))
+            self.assertNotEqual(image("wifi-failed"), image("wifi-active"))
+            self.assertEqual(image("updated"), image("wifi-ended"))
             self.assertEqual(image("page-two"), image("restored"))
 
     def test_swedish_glyphs(self):
@@ -170,6 +184,66 @@ lv.lv_label_set_text(text, "Åsa äter öl · åäö ÅÄÖ");
                            env=environment(), check=True, text=True, timeout=30)
             self.assertEqual(hashlib.sha256(shot.read_bytes()).hexdigest(),
                              "5306f9b13d7bc96ee89f33896fd30c7786314983749a652fe00008d2022129c7")
+
+    def test_quiet_hours_defer_automatic_sync_but_allow_manual_sync(self):
+        requests = []
+        payload = dict(version=1, timeZone="UTC", today=DATE, start="2026-12-01",
+                       end="2027-01-01", generatedAt="2026-12-07T08:00:00Z", occurrences=[])
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(payload).encode())
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory() as path, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            cache = Path(path) / "snapshot.json"
+            script = Path(path) / "quiet-hours.js"
+            script.write_bytes(Path(SCRIPT).read_bytes() + b"""
+const untilMorning = native.diagnostics().nextSyncSeconds;
+if (untilMorning < 6 * 3600 || untilMorning > 8 * 3600)
+    throw Error("Automatic sync should be scheduled for morning");
+""")
+            env = environment(TZ=f"QHT-{23 - time.gmtime().tm_hour}", CALENDAR_CACHE=str(cache),
+                              CALENDAR_SYNC_QUIET_HOURS="22:00-07:00", CALENDAR_SYNC_SECONDS="1",
+                              CALENDAR_API_URL=f"http://127.0.0.1:{server.server_port}/api/v1/calendar",
+                              NO_PROXY="127.0.0.1")
+            try:
+                with subprocess.Popen(BINARY + ["--headless", str(script)], env=env, text=True,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+                    def service(commands=""):
+                        client.stdin.write(commands + "stats\n")
+                        client.stdin.flush()
+                        self.assertTrue(client.stdout.readline().startswith("presentations "))
+
+                    try:
+                        service()
+                        time.sleep(0.25)
+                        service()
+                        self.assertEqual(requests, [])
+                        service(tap(725, 1360))
+                        for _ in range(100):
+                            if cache.exists():
+                                break
+                            time.sleep(0.02)
+                            service()
+                        self.assertEqual(json.loads(cache.read_text()), payload)
+                        time.sleep(1.1)
+                        service()
+                        time.sleep(0.25)
+                        service()
+                        self.assertEqual(requests, ["/api/v1/calendar"])
+                    finally:
+                        client.communicate("quit\n", timeout=10)
+            finally:
+                server.shutdown()
+                worker.join()
 
     def test_sync_and_offline_restart(self):
         payload = dict(version=1, timeZone="UTC", today=DATE, start="2026-09-01",

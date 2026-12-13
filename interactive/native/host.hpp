@@ -1,6 +1,7 @@
 #pragma once
 
 #include <lvgl.h>
+#include <chrono>
 #include <ctime>
 
 constexpr int width = 1072;
@@ -15,11 +16,13 @@ struct DisplayDiagnostics {
 
 extern DisplayDiagnostics display_diagnostics;
 
-void start_app(const char *script);
+void start_app(const char *script, bool manage_sync_wifi);
 void stop_app();
 void service_app();
 bool app_uses_discrete_swipes();
 void app_swipe(int x, int y);
 int app_wait_ms();
+bool app_can_suspend();
+void app_resumed(std::chrono::milliseconds asleep);
 
 void request_quit();

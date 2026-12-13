@@ -1,5 +1,15 @@
 type DiagnosticsSection = { title: string; readings: [string, string][] };
 
+let debugWifi: ReturnType<typeof native.wifiSession> = null;
+let debugWifiStartFailed = false;
+
+function updateDebugWifi(): void {
+  const session = native.wifiSession();
+  if (session === debugWifi) return;
+  debugWifi = session;
+  redraw = true;
+}
+
 function diagnosticsTime(epochSeconds: number): string {
   return epochSeconds ? new Date(epochSeconds * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC" : "None this run";
 }
@@ -62,9 +72,22 @@ function showDebugView(parent: LvObject, sections: DiagnosticsSection[]): void {
     }
     y += 26;
   }
+  if (debugWifi !== null) {
+    const active = debugWifi !== "inactive";
+    const status = debugWifi === "restore-error" ? "Couldn't restore Wi-Fi settings. Retrying."
+      : active ? "Wi-Fi enabled for up to 10 minutes"
+      : debugWifiStartFailed ? "Couldn't enable Wi-Fi" : "";
+    if (status) label(parent, status, 284, 1272, 650, muted);
+    button(parent, active ? "End Wi-Fi session" : "Connect Wi-Fi", 284, 1318, 320, 84, () => {
+      debugWifiStartFailed = !native.setWifiSession(!active) && !active;
+      updateDebugWifi();
+      redraw = true;
+    });
+  }
   button(parent, "Refresh readings", 0, 1318, 262, 84, captureDebugReadings);
   button(parent, "Done", 787, 1318, 205, 84, () => {
     debugReadings = null;
+    debugWifiStartFailed = false;
     redraw = true;
   });
 }

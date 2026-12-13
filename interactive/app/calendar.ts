@@ -347,6 +347,7 @@ function lightPanel(screen: LvObject): void {
 }
 
 function appFrame(): void {
+  if (debugReadings) updateDebugWifi();
   const now = Date.now();
   if (now >= refreshAt) {
     updateCalendarClock(now, native.wallTime());

@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <ctime>
+#include <chrono>
 
 struct SyncDiagnostics {
     std::time_t last_attempt;
@@ -17,6 +18,8 @@ std::optional<std::string> read_cache();
 bool save_cache(const char *data);
 void start_sync();
 bool request_sync();
-void service_sync(void (*deliver)(const std::optional<std::string> &));
+void service_sync(void (*deliver)(const std::optional<std::string> &), bool allow_fetch);
+bool sync_in_flight();
 int sync_wait_ms();
+void sync_resumed(std::chrono::milliseconds asleep);
 void stop_sync();

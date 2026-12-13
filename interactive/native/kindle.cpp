@@ -10,19 +10,25 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <fstream>
 #include <glob.h>
 #include <iostream>
 #include <linux/input.h>
 #include <linux/fb.h>
 #include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdexcept>
 #include <string>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
+extern char **environ;
+
 namespace {
+using Clock = std::chrono::steady_clock;
 int config(const char *name, int fallback, int low, int high) {
     const char *value = std::getenv(name);
     if (!value) return fallback;
@@ -296,10 +302,37 @@ int64_t suspended_milliseconds() {
     return (static_cast<int64_t>(boot.tv_sec) - monotonic.tv_sec) * 1000
         + (boot.tv_nsec - monotonic.tv_nsec) / 1000000;
 }
+
+bool suspend_until_alarm(int seconds) {
+    std::ifstream alarm("/sys/class/rtc/rtc1/wakealarm");
+    if (!alarm || alarm.peek() != std::char_traits<char>::eof()) {
+        std::cerr << "Skipping suspend: RTC alarm is unavailable or in use\n";
+        return false;
+    }
+    const auto delay = std::to_string(seconds);
+    const char *args[] = {"/bin/busybox", "rtcwake", "-d", "/dev/rtc1", "-m", "mem",
+        "-s", delay.c_str(), nullptr};
+    pid_t pid;
+    const int error = posix_spawn(&pid, args[0], nullptr, nullptr, const_cast<char **>(args), environ);
+    if (error) {
+        std::cerr << "Cannot start rtcwake: " << std::strerror(error) << '\n';
+        return false;
+    }
+    int status;
+    pid_t completed;
+    do { completed = waitpid(pid, &status, 0); } while (completed < 0 && errno == EINTR);
+    return completed == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+}
+
+int kindle_idle_seconds() {
+    const int seconds = config("CALENDAR_IDLE_SECONDS", 0, 0, 3600);
+    if (seconds > 0 && seconds < 5) throw std::runtime_error("CALENDAR_IDLE_SECONDS must be 0 or at least 5");
+    return seconds;
 }
 
 void run_kindle(const uint8_t *surface, Region &dirty, volatile std::sig_atomic_t &stopping,
-    void (*touch)(int, int, bool), int (*process_ui)(), int (*app_wait)(), bool probe) {
+    void (*touch)(int, int, bool), int (*process_ui)(), int idle_seconds, bool probe) {
     Display display;
     display.open_display();
     Touchscreen input;
@@ -308,7 +341,35 @@ void run_kindle(const uint8_t *surface, Region &dirty, volatile std::sig_atomic_
     if (ioctl(input.fd, EVIOCGRAB, 1) < 0)
         throw std::runtime_error(std::string("cannot grab touchscreen: ") + std::strerror(errno));
     auto suspended = suspended_milliseconds();
+    const auto idle_delay = std::chrono::seconds(idle_seconds);
+    auto idle_at = Clock::now() + idle_delay;
     const char *forced_reason = "startup";
+    auto newly_suspended_ms = [&]() {
+        // The PW3 boot clock briefly jumps backwards by ~4.3 s. Total sleep
+        // cannot decrease, so its recovery must not count as another wake.
+        const auto current = std::max(suspended, suspended_milliseconds());
+        const auto asleep = current - suspended;
+        suspended = current;
+        return asleep;
+    };
+    auto handle_resume = [&](int64_t asleep, bool scheduled) {
+        if (asleep <= 150) return false;
+        display_diagnostics.last_wake = std::time(nullptr);
+        input.reset(touch);
+        if (idle_seconds) app_resumed(std::chrono::milliseconds(asleep));
+        const int changes = fbink_reinit(display.fd, &display.options);
+        check(changes, "framebuffer reinitialization failed");
+        display.verify();
+        display.active_update = false;
+        if (!scheduled || changes != 0) {
+            forced_reason = "resume";
+            dirty = {0, 0, width - 1, height - 1};
+        }
+        if (!scheduled) idle_at = Clock::now() + idle_delay;
+        if (display.stats && idle_seconds)
+            std::cerr << "wake " << (scheduled ? "scheduled" : "early") << " asleep_ms=" << asleep << '\n';
+        return true;
+    };
     while (!stopping) {
         int next_ui = process_ui();
         if (!dirty.empty()) {
@@ -316,10 +377,37 @@ void run_kindle(const uint8_t *surface, Region &dirty, volatile std::sig_atomic_
             forced_reason = nullptr;
             dirty = {};
         }
-        int wait = -1;
-        for (int candidate : {next_ui, app_wait()})
-            if (candidate >= 0 && (wait < 0 || candidate < wait)) wait = candidate;
+        const int next_app = app_wait_ms();
+        int next_idle = -1;
         pollfd event{input.fd, POLLIN, 0};
+        if (idle_seconds && !input.down && app_can_suspend()) {
+            auto remaining = std::chrono::ceil<std::chrono::milliseconds>(idle_at - Clock::now()).count();
+            if (remaining > 0) next_idle = static_cast<int>(remaining);
+            else if (next_ui < 0 && next_app >= 3000 && poll(&event, 1, 0) == 0) {
+                if (display.active_update) {
+                    check(fbink_wait_for_complete(display.fd, LAST_MARKER), "prior E Ink update failed");
+                    display.active_update = false;
+                    continue; // Recompute input and the deadline after the refresh.
+                }
+                if (stopping) break;
+                const int sleep_seconds = next_app / 1000 + (next_app % 1000 != 0);
+                const auto before = Clock::now();
+                const bool success = suspend_until_alarm(sleep_seconds);
+                if (stopping) break;
+                const auto asleep = newly_suspended_ms();
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - before)
+                    .count() + asleep;
+                const bool scheduled = success && elapsed >= (sleep_seconds - 1) * 1000;
+                if (!handle_resume(asleep, scheduled) || !success) {
+                    std::cerr << "Suspend did not complete; retrying after 60 seconds\n";
+                    idle_at = Clock::now() + std::chrono::seconds(60);
+                }
+                continue;
+            }
+        }
+        int wait = -1;
+        for (int candidate : {next_ui, next_app, next_idle})
+            if (candidate >= 0 && (wait < 0 || candidate < wait)) wait = candidate;
         int ready = 0;
         {
             SignalMask signals;
@@ -330,18 +418,11 @@ void run_kindle(const uint8_t *surface, Region &dirty, volatile std::sig_atomic_
         if (stopping) break;
         if (ready < 0 && errno != EINTR) throw std::runtime_error("touch poll failed");
         if (event.revents & (POLLERR | POLLHUP | POLLNVAL)) throw std::runtime_error("touch device disappeared");
-        const auto elapsed = suspended_milliseconds();
-        if (elapsed - suspended > 150) {
-            display_diagnostics.last_wake = std::time(nullptr);
-            input.reset(touch);
-            check(fbink_reinit(display.fd, &display.options), "framebuffer reinitialization failed");
-            display.verify();
-            display.active_update = false;
-            forced_reason = "resume";
-            dirty = {0, 0, width - 1, height - 1};
+        if (handle_resume(newly_suspended_ms(), false)) continue;
+        if (ready > 0) {
+            idle_at = Clock::now() + idle_delay;
+            input.read_events(touch);
         }
-        suspended = elapsed;
-        if (ready > 0) input.read_events(touch);
     }
     if (display.active_update) check(fbink_wait_for_complete(display.fd, LAST_MARKER), "last E Ink update failed");
 }

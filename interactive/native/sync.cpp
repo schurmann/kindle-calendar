@@ -11,6 +11,8 @@
 #include <filesystem>
 #include <signal.h>
 #include <spawn.h>
+#include <stdexcept>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,8 +22,10 @@ extern char **environ;
 
 namespace {
 using Clock = std::chrono::steady_clock;
+using WallClock = std::chrono::system_clock;
 constexpr size_t max_snapshot = 4 * 1024 * 1024;
 Clock::time_point next;
+bool manual_request = false;
 pid_t child = -1;
 int output = -1;
 const char *url;
@@ -30,6 +34,64 @@ std::string default_cache;
 int interval_seconds = 900;
 std::time_t last_attempt = 0;
 std::string last_error;
+
+struct QuietHours {
+    int start, end;
+    std::time_t cached_start = 0, cached_end = 0;
+
+    bool contains(int minute) const {
+        return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+    }
+
+    std::time_t next_allowed(std::time_t at) {
+        if (at >= cached_start && at < cached_end) return cached_end;
+        std::tm local{};
+        if (!localtime_r(&at, &local) || !contains(local.tm_hour * 60 + local.tm_min)) return at;
+        // Walk actual minutes so skipped and repeated local hours follow the configured time zone.
+        auto boundary = at - local.tm_sec + 60;
+        while (localtime_r(&boundary, &local) && contains(local.tm_hour * 60 + local.tm_min))
+            boundary += 60;
+        cached_start = at;
+        cached_end = boundary;
+        return boundary;
+    }
+};
+
+std::optional<QuietHours> quiet_hours;
+
+int parse_minute(std::string_view time) {
+    if (time.size() != 5 || time[2] != ':') return -1;
+    for (char digit : {time[0], time[1], time[3], time[4]})
+        if (digit < '0' || digit > '9') return -1;
+    const int hours = (time[0] - '0') * 10 + time[1] - '0';
+    const int minutes = (time[3] - '0') * 10 + time[4] - '0';
+    return hours < 24 && minutes < 60 ? hours * 60 + minutes : -1;
+}
+
+void read_quiet_hours() {
+    const char *setting = std::getenv("CALENDAR_SYNC_QUIET_HOURS");
+    if (!setting || !*setting) return;
+    const std::string_view range(setting);
+    if (range.size() == 11 && range[5] == '-') {
+        const int start = parse_minute(range.substr(0, 5));
+        const int end = parse_minute(range.substr(6));
+        if (start >= 0 && end >= 0 && start != end) {
+            quiet_hours = QuietHours{start, end};
+            return;
+        }
+    }
+    throw std::invalid_argument("CALENDAR_SYNC_QUIET_HOURS must be HH:MM-HH:MM with different times");
+}
+
+Clock::time_point next_attempt(Clock::time_point now) {
+    if (!quiet_hours || manual_request) return next;
+    const auto wall = WallClock::now();
+    const auto scheduled = wall + std::max(next - now, Clock::duration::zero());
+    const auto second = std::chrono::floor<std::chrono::seconds>(scheduled);
+    const auto allowed = quiet_hours->next_allowed(WallClock::to_time_t(second));
+    if (allowed == WallClock::to_time_t(second)) return next;
+    return now + std::chrono::duration_cast<Clock::duration>(WallClock::from_time_t(allowed) - wall);
+}
 
 std::optional<std::string> read_snapshot(int fd) {
     std::string result;
@@ -96,6 +158,7 @@ void start_sync() {
     }
     const char *interval = std::getenv("CALENDAR_SYNC_SECONDS");
     if (interval) interval_seconds = std::clamp(std::atoi(interval), 1, 86400);
+    read_quiet_hours();
     next = Clock::now();
 }
 
@@ -144,11 +207,14 @@ bool save_cache(const char *data) {
 
 bool request_sync() {
     if (!remote_enabled()) return false;
-    if (child <= 0) next = Clock::now();
+    if (child <= 0) {
+        manual_request = true;
+        next = Clock::now();
+    }
     return true;
 }
 
-void service_sync(void (*deliver)(const std::optional<std::string> &)) {
+void service_sync(void (*deliver)(const std::optional<std::string> &), bool allow_fetch) {
     if (!remote_enabled()) return;
     if (child > 0) {
         int status = 0;
@@ -167,7 +233,9 @@ void service_sync(void (*deliver)(const std::optional<std::string> &)) {
         next = Clock::now() + std::chrono::seconds(interval_seconds);
         deliver(snapshot);
     }
-    if (Clock::now() >= next) {
+    const auto now = Clock::now();
+    if (allow_fetch && now >= next_attempt(now)) {
+        manual_request = false;
         last_attempt = std::time(nullptr);
         if (!fetch()) {
             last_error = "Could not start the request";
@@ -178,7 +246,8 @@ void service_sync(void (*deliver)(const std::optional<std::string> &)) {
 }
 
 SyncDiagnostics sync_diagnostics() {
-    const auto remaining = std::chrono::ceil<std::chrono::seconds>(next - Clock::now()).count();
+    const auto now = Clock::now();
+    const auto remaining = std::chrono::ceil<std::chrono::seconds>(next_attempt(now) - now).count();
     return {last_attempt, remote_enabled() && child <= 0 ? static_cast<int>(std::max<int64_t>(0, remaining)) : -1,
         child > 0, last_error};
 }
@@ -186,8 +255,13 @@ SyncDiagnostics sync_diagnostics() {
 int sync_wait_ms() {
     if (!remote_enabled()) return -1;
     if (child > 0) return 250;
-    return std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(next - Clock::now()).count());
+    const auto now = Clock::now();
+    return std::max<int64_t>(0, std::chrono::ceil<std::chrono::milliseconds>(next_attempt(now) - now).count());
 }
+
+bool sync_in_flight() { return child > 0; }
+
+void sync_resumed(std::chrono::milliseconds asleep) { next -= asleep; }
 
 void stop_sync() {
     if (child <= 0) return;

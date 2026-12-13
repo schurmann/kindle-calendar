@@ -2,7 +2,7 @@
 
 #include <array>
 
-void start_app(const char *) {
+void start_app(const char *, bool) {
     auto *screen = lv_screen_active();
     auto *label = lv_label_create(screen);
     lv_label_set_text(label, "Touch the canvas");
@@ -21,5 +21,7 @@ void start_app(const char *) {
 void stop_app() {}
 void service_app() {}
 int app_wait_ms() { return -1; }
+bool app_can_suspend() { return false; }
+void app_resumed(std::chrono::milliseconds) {}
 bool app_uses_discrete_swipes() { return false; }
 void app_swipe(int, int) {}

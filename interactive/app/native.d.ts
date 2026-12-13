@@ -38,5 +38,7 @@ declare const native: {
   battery(): { percent: number; status: string } | null;
   frontLight(): { level: number; maximum: number } | null;
   setFrontLight(level: number): number | null;
+  wifiSession(): "inactive" | "active" | "restore-error" | null;
+  setWifiSession(enabled: boolean): boolean;
   diagnostics(): CalendarDiagnostics;
 };

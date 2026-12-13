@@ -25,4 +25,6 @@ A provider or projection failure yields an HTTP error. The client periodically f
 
 The client fetches at launch, then waits 900 seconds after each attempt by default. Override the interval with `CALENDAR_SYNC_SECONDS`. **Sync now** starts a request ahead of schedule or uses the request already in flight.
 
+Set `CALENDAR_SYNC_QUIET_HOURS=22:00-07:00` to defer automatic requests until 07:00 in the Kindle's configured `TZ`. The start time is included in quiet hours and the end time is excluded. **Sync now** also works during quiet hours. Local display deadlines such as midnight still apply.
+
 Timed rows include an optional `endsAt` UTC timestamp. Continuation rows carry the same end instant. Clients hide ended timed occurrences on the current civil date, retain ongoing and all-day events, and keep historical dates available. Cached snapshots from older servers still render and acquire end times on the next successful sync. Keep the Kindle's configured `TZ` aligned with `CALENDAR_TIME_ZONE` so the offline day rolls over at the same local midnight.

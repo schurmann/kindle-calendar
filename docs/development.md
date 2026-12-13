@@ -59,4 +59,6 @@ The calendar's Montserrat font is generated from the TTF and SIL Open Font Licen
 
 ## Hidden Kindle diagnostics
 
-Hold the battery indicator for about two seconds. The Diagnostics screen captures sync timing and errors, snapshot coverage and cache state, E Ink refresh counts and the last refresh reason, and battery, awake uptime, wake and clock readings. **Refresh readings** captures a new set of values. **Done** returns to the calendar without resetting its view or page. The diagnostics screen has no refresh timer and omits credentials and event titles.
+Hold the battery indicator for about two seconds. The Diagnostics screen captures sync timing and errors, snapshot coverage and cache state, E Ink refresh counts and the last refresh reason, and battery, awake uptime, wake and clock readings. **Refresh readings** captures a new set of values. **Done** returns to the calendar without resetting its view or page. The diagnostics screen omits credentials and event titles.
+
+On the Kindle, tap **Connect Wi-Fi** to let the firmware reconnect to a saved network for SSH. The session continues after **Done**. The calendar restores the prior Wi-Fi settings after ten minutes, when you tap **End Wi-Fi session**, or on a normal exit. If a sync is in progress when the session ends, restoration waits for it to finish. SSH uses the Kindle's existing SSH server and current IP address.
