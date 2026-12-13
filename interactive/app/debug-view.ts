@@ -5,7 +5,8 @@ let debugWifiStartFailed = false;
 
 function updateDebugWifi(): void {
   const session = native.wifiSession();
-  if (session === debugWifi) return;
+  if (session?.state === debugWifi?.state && session?.ip === debugWifi?.ip
+    && session?.ssh === debugWifi?.ssh && session?.minutes === debugWifi?.minutes) return;
   debugWifi = session;
   redraw = true;
 }
@@ -73,18 +74,34 @@ function showDebugView(parent: LvObject, sections: DiagnosticsSection[]): void {
     y += 26;
   }
   if (debugWifi !== null) {
-    const active = debugWifi !== "inactive";
-    const status = debugWifi === "restore-error" ? "Couldn't restore Wi-Fi settings. Retrying."
-      : active ? "Wi-Fi enabled for up to 10 minutes"
-      : debugWifiStartFailed ? "Couldn't enable Wi-Fi" : "";
-    if (status) label(parent, status, 284, 1272, 650, muted);
+    const { state, minutes, ip, ssh } = debugWifi;
+    const active = state !== "inactive";
+    const status = {
+      inactive: debugWifiStartFailed ? "Couldn't enable Wi-Fi" : "",
+      connecting: "Checking Wi-Fi...",
+      reconnecting: "Reconnecting Wi-Fi...",
+      connected: "Gateway reachable",
+      disconnected: "Wi-Fi disconnected",
+      "no-address": "No IP address",
+      "no-route": "No gateway",
+      "no-reply": "No gateway reply",
+      "check-error": "Wi-Fi check failed",
+      "restore-error": "Retrying Wi-Fi restoration",
+    }[state];
+    if (status) label(parent, status, 0, 1260, 360, muted);
+    if (ip && (state === "connected" || state === "no-route" || state === "no-reply"))
+      label(parent, ip + (ssh ? " · SSH listening" : " · SSH unavailable"), 365, 1260, 472);
+    if (minutes) label(parent, minutes + " min left", 838, 1260, 154, muted);
     button(parent, active ? "End Wi-Fi session" : "Connect Wi-Fi", 284, 1318, 320, 84, () => {
       debugWifiStartFailed = !native.setWifiSession(!active) && !active;
       updateDebugWifi();
       redraw = true;
     });
   }
-  button(parent, "Refresh readings", 0, 1318, 262, 84, captureDebugReadings);
+  button(parent, "Refresh readings", 0, 1318, 262, 84, () => {
+    native.refreshWifi();
+    captureDebugReadings();
+  });
   button(parent, "Done", 787, 1318, 205, 84, () => {
     debugReadings = null;
     debugWifiStartFailed = false;

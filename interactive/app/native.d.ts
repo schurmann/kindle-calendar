@@ -39,7 +39,14 @@ declare const native: {
   battery(): { percent: number; status: string } | null;
   frontLight(): { level: number; maximum: number } | null;
   setFrontLight(level: number): number | null;
-  wifiSession(): "inactive" | "active" | "restore-error" | null;
+  wifiSession(): {
+    state: "inactive" | "connecting" | "reconnecting" | "connected" | "disconnected"
+      | "no-address" | "no-route" | "no-reply" | "check-error" | "restore-error";
+    ip: string;
+    ssh: boolean;
+    minutes: number;
+  } | null;
+  refreshWifi(): void;
   setWifiSession(enabled: boolean): boolean;
   diagnostics(): CalendarDiagnostics;
 };

@@ -19,6 +19,11 @@
 #include <stdexcept>
 #include <unordered_map>
 #ifdef CALENDAR_KINDLE
+#include "wifi_check.hpp"
+#include <cerrno>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -99,7 +104,135 @@ bool enable_wifi() {
     return true;
 }
 
+bool wifi_connected() {
+    FILE *pipe = popen("/bin/busybox timeout -s KILL 1 "
+        "/usr/bin/lipc-get-prop com.lab126.wifid cmState 2>/dev/null", "r");
+    bool connected = false;
+    if (pipe) {
+        char state[32];
+        const bool read = fscanf(pipe, "%31s", state) == 1;
+        connected = pclose(pipe) == 0 && read && std::strcmp(state, "CONNECTED") == 0;
+    }
+    return connected;
+}
+
+// A probe runs only on Connect or Refresh. Run firmware reads and ping
+// outside the LVGL loop. The child execs ping after returning the link data.
+struct WifiCheck {
+    WifiRecovery recovery;
+    WifiLink link;
+    Clock::time_point next{};
+    pid_t pid = -1;
+    int input = -1;
+    bool checking = false;
+    bool error = false;
+
+    void start() {
+        checking = true;
+        error = false;
+        next = Clock::now();
+        recovery.deadline = next + wifi_connect_timeout;
+    }
+
+    bool cycling() const { return pid > 0 && input < 0; }
+
+    void cancel() {
+        if (pid > 0) {
+            // Let the bounded radio reset finish before restoring the lease.
+            if (!cycling()) kill(pid, SIGKILL);
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+            if (input >= 0) close(input);
+        }
+        *this = {};
+    }
+
+    void launch() {
+        int ends[2];
+        if (pipe(ends) != 0) return;
+        pid = fork();
+        if (pid == 0) {
+            close(ends[0]);
+            int sink = open("/dev/null", O_WRONLY);
+            if (sink >= 0) {
+                dup2(sink, STDOUT_FILENO);
+                dup2(sink, STDERR_FILENO);
+                if (sink > STDERR_FILENO) close(sink);
+            }
+            try {
+                auto sample = wifi_link(wifi_connected());
+                if (write(ends[1], &sample, sizeof(sample)) != sizeof(sample)) _exit(2);
+                close(ends[1]);
+                if (!sample.gateway[0]) _exit(1);
+                execl("/bin/busybox", "busybox", "ping", "-q", "-I", "wlan0",
+                    "-c", "1", "-W", "2", sample.gateway, static_cast<char *>(nullptr));
+            } catch (...) {}
+            _exit(2);
+        }
+        close(ends[1]);
+        if (pid < 0) close(ends[0]);
+        else {
+            input = ends[0];
+            fcntl(input, F_SETFD, FD_CLOEXEC);
+        }
+    }
+
+    void service(Clock::time_point now) {
+        if (!checking || now < next) return;
+        next = now + std::chrono::milliseconds(300);
+        if (pid < 0) {
+            launch();
+            if (pid > 0) return;
+            error = true;
+            checking = false;
+            return;
+        }
+        int status = 0;
+        const auto done = waitpid(pid, &status, WNOHANG);
+        if (!done || (done < 0 && errno == EINTR)) return;
+        const bool cycled = cycling();
+        pid = -1;
+        if (cycled) {
+            error = done < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+            checking = !error;
+            recovery.reconnected(now);
+            return;
+        }
+        const bool got_link = read(input, &link, sizeof(link)) == sizeof(link);
+        close(input);
+        input = -1;
+        if (!got_link || done < 0 || !WIFEXITED(status) || WEXITSTATUS(status) > 1) {
+            error = true;
+            checking = false;
+            return;
+        }
+        link.reachable = WEXITSTATUS(status) == 0;
+        next = now + std::chrono::seconds(1);
+        switch (recovery.decide(now, link.reachable, sync_in_flight() || wifi_connect_until.has_value())) {
+        case WifiRecovery::Action::CheckAgain:
+            return;
+        case WifiRecovery::Action::Reconnect: {
+            std::ifstream tcp("/proc/net/tcp");
+            if (tcp && !ssh_sockets(tcp, link.ip).established && tcp.eof()) {
+                // Don't release the lease or change the master switch.
+                pid = fork();
+                if (pid == 0) {
+                    write_lipc_int(wifi_service, "enable", 0);
+                    _exit(write_lipc_int(wifi_service, "enable", 1) ? 0 : 1);
+                }
+                if (pid > 0) return;
+                error = true;
+            }
+            break;
+        }
+        case WifiRecovery::Action::Finish:
+            break;
+        }
+        checking = false;
+    }
+} wifi_check;
+
 SyncAccess sync_access() {
+    if (wifi_check.cycling()) return SyncAccess::Wait;
     if (!manage_wifi_for_sync) return SyncAccess::Connected;
     if (sync_wait_ms() != 0) {
         wifi_connect_until.reset();
@@ -109,18 +242,11 @@ SyncAccess sync_access() {
     if (!wifi_connect_until) {
         if (!enable_wifi()) return SyncAccess::CalendarOnly; // Let curl report the transport failure.
         now = Clock::now();
-        wifi_connect_until = now + std::chrono::seconds(15);
+        wifi_connect_until = now + wifi_connect_timeout;
         wifi_check_at = now;
     }
     if (now < wifi_check_at) return SyncAccess::Wait;
-    FILE *pipe = popen("/bin/busybox timeout -s KILL 1 "
-        "/usr/bin/lipc-get-prop com.lab126.wifid cmState 2>/dev/null", "r");
-    bool connected = false;
-    if (pipe) {
-        char state[32];
-        const bool read = fscanf(pipe, "%31s", state) == 1;
-        connected = pclose(pipe) == 0 && read && std::strcmp(state, "CONNECTED") == 0;
-    }
+    const bool connected = wifi_connected();
     if (connected || Clock::now() >= *wifi_connect_until) {
         wifi_connect_until.reset();
         return connected ? SyncAccess::Connected : SyncAccess::CalendarOnly;
@@ -320,11 +446,27 @@ void register_api() {
     }, 1);
     add(ext, "wifiSession", [](JSContext *ctx, JSValueConst, int, JSValueConst *) {
 #ifdef CALENDAR_KINDLE
-        if (wifi_restore_failed) return JS_NewString(ctx, "restore-error");
-        if (wifi_session_until) return JS_NewString(ctx, "active");
-        if (lipc_available()) return JS_NewString(ctx, "inactive");
-#endif
+        if (!wifi_session_until && !wifi_restore_failed && !lipc_available()) return JS_NULL;
+        const auto minutes = wifi_session_until ? std::chrono::ceil<std::chrono::minutes>(
+            *wifi_session_until - Clock::now()).count() : 0;
+        const char *state = wifi_restore_failed ? "restore-error" : !wifi_session_until ? "inactive"
+            : wifi_check.error ? "check-error" : !wifi_check.checking ? wifi_check.link.state()
+            : wifi_check.cycling() || wifi_check.recovery.retried ? "reconnecting" : "connecting";
+        JSValue result = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, result, "state", JS_NewString(ctx, state));
+        JS_SetPropertyStr(ctx, result, "ip", JS_NewString(ctx, wifi_check.link.ip));
+        JS_SetPropertyStr(ctx, result, "ssh", JS_NewBool(ctx, wifi_check.link.listening));
+        JS_SetPropertyStr(ctx, result, "minutes", JS_NewInt32(ctx, minutes));
+        return result;
+#else
         return JS_NULL;
+#endif
+    }, 0);
+    add(ext, "refreshWifi", [](JSContext *, JSValueConst, int, JSValueConst *) {
+#ifdef CALENDAR_KINDLE
+        if (wifi_session_until && !wifi_check.checking) wifi_check.start();
+#endif
+        return JS_UNDEFINED;
     }, 0);
     add(ext, "setWifiSession", [](JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
         Arguments args(ctx, argc, argv, 1);
@@ -333,8 +475,10 @@ void register_api() {
         if (JS_ToBool(ctx, argv[0])) {
             if (!enable_wifi()) return JS_FALSE;
             wifi_session_until = Clock::now() + wifi_session_duration;
+            wifi_check.start();
         } else {
             wifi_session_until.reset();
+            wifi_check.cancel();
             wifi_restore_at = {};
         }
         return JS_TRUE;
@@ -414,7 +558,11 @@ void service_app() {
     }, access);
 #ifdef CALENDAR_KINDLE
     const auto now = Clock::now();
-    if (wifi_session_until && now >= *wifi_session_until) wifi_session_until.reset();
+    if (wifi_session_until && now >= *wifi_session_until) {
+        wifi_session_until.reset();
+        wifi_check.cancel();
+    }
+    if (wifi_session_until) wifi_check.service(now);
     if (activity.previous_wifi && !wifi_session_until && !wifi_connect_until && !sync_in_flight() && now >= wifi_restore_at)
         restore_wifi();
 #endif
@@ -428,9 +576,10 @@ int app_wait_ms() {
         return static_cast<int>(std::max<int64_t>(0,
             std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count()));
     };
-    if (wifi_connect_until) delay = wait_until(wifi_check_at);
+    if (wifi_check.cycling()) delay = wait_until(wifi_check.next);
+    else if (wifi_connect_until) delay = wait_until(wifi_check_at);
     if (wifi_session_until) {
-        const int wifi_wait = wait_until(*wifi_session_until);
+        const int wifi_wait = wait_until(wifi_check.checking ? std::min(wifi_check.next, *wifi_session_until) : *wifi_session_until);
         delay = delay < 0 ? wifi_wait : std::min(delay, wifi_wait);
     } else if (activity.previous_wifi && !wifi_connect_until && !sync_in_flight()) {
         const int wifi_wait = wait_until(wifi_restore_at);
@@ -465,6 +614,7 @@ void app_swipe(int x, int y) {
 void stop_app() {
     stop_sync();
 #ifdef CALENDAR_KINDLE
+    wifi_check.cancel();
     if (!restore_wifi()) std::cerr << "Could not restore Wi-Fi settings\n";
 #endif
     JS_FreeValue(context, sync_callback);

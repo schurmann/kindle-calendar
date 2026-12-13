@@ -96,7 +96,8 @@ function updateCalendarClock(now: number, date: string): void {
 }
 
 function appWait(): number {
-  return Math.max(0, refreshAt - Date.now());
+  const delay = Math.max(0, refreshAt - Date.now());
+  return debugReadings && debugWifi?.minutes ? Math.min(delay, 60000) : delay;
 }
 
 function appSync(json: string | null): boolean {

@@ -1,6 +1,8 @@
 #include "telemetry.hpp"
+#include "wifi_check.hpp"
 
 #include <cassert>
+#include <cstring>
 #include <filesystem>
 #include <unistd.h>
 
@@ -22,6 +24,40 @@ int main() {
     assert(activity.asleep_ms == 13000 && activity.scheduled == 1 && activity.early == 1);
 
     const auto start = activity.started;
+    std::istringstream routes(
+        "Iface Destination Gateway Flags\n"
+        "usb0 00000000 0100A8C0 0003\n"
+        "wlan0 0001A8C0 00000000 0001\n"
+        "wlan0 00000000 0101A8C0 0003\n");
+    assert(wifi_gateway(routes) == "192.168.1.1");
+    std::istringstream tcp(
+        " 0: 00000000:0016 00000000:0000 0A\n"
+        " 1: 5601A8C0:0016 DA01A8C0:A652 01\n");
+    auto sockets = ssh_sockets(tcp, "192.168.1.86");
+    assert(sockets.listening && sockets.established);
+    std::istringstream loopback(" 0: 0100007F:0016 00000000:0000 0A\n");
+    assert(!ssh_sockets(loopback, "192.168.1.86").listening);
+    WifiLink link;
+    assert(std::string(link.state()) == "disconnected");
+    link.associated = true;
+    assert(std::string(link.state()) == "no-address");
+    std::strcpy(link.ip, "192.168.1.86");
+    assert(std::string(link.state()) == "no-route");
+    std::strcpy(link.gateway, "192.168.1.1");
+    assert(std::string(link.state()) == "no-reply");
+    link.reachable = true;
+    assert(std::string(link.state()) == "connected");
+
+    WifiRecovery recovery{start + 15s};
+    using Action = WifiRecovery::Action;
+    assert(recovery.decide(start, true, false) == Action::Finish);
+    assert(recovery.decide(start + 14s, false, false) == Action::CheckAgain);
+    assert(recovery.decide(start + 15s, false, true) == Action::CheckAgain);
+    assert(recovery.decide(start + 16s, false, false) == Action::Reconnect);
+    recovery.reconnected(start + 16s);
+    assert(recovery.decide(start + 17s, false, false) == Action::CheckAgain);
+    assert(recovery.decide(start + 32s, false, false) == Action::Finish);
+
     assert(activity.awake_ms(start + 2s) == 2000);
     activity.acquire_wifi(0, 0, start);
     activity.acquire_wifi(1, 1, start + 1s); // Diagnostics joined sync

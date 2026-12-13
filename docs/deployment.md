@@ -15,6 +15,8 @@ Set `CALENDAR_IDLE_SECONDS=120` in the extension's `env.sh` to try automatic sus
 
 Set `CALENDAR_SYNC_QUIET_HOURS=22:00-07:00` in `env.sh` to skip automatic syncs overnight. The calendar uses the configured `TZ`. It can still wake for local display changes, and **Sync now** remains available.
 
+For SSH after suspend, wake the Kindle, hold the battery indicator for two seconds and tap **Connect Wi-Fi**. When **Gateway reachable** and **SSH listening** appear, use `ssh root@<displayed-ip>` from the same LAN. A DHCP reservation makes the address predictable. Check that `ssh -G kindle` uses that address if you use a host alias. Diagnostics checks an existing IPv4 listener on port 22. It cannot start an SSH server or verify inbound traffic from your computer. Use **Refresh readings** to check again and **End Wi-Fi session** when finished.
+
 For a battery comparison, record the starting and ending charge and awake uptime over two unplugged overnight runs with the same front-light setting and sync interval. Use `CALENDAR_IDLE_SECONDS=0` for one run and `120` for the other. With `CALENDAR_REFRESH_LOG=1`, the suspend build also logs early and scheduled wakes and how long each suspend lasted.
 
 ## Rollback
@@ -42,6 +44,8 @@ On the physical PW3 running Linux 3.0.35-lab126, `rtcwake -d /dev/rtc1 -m mem -s
 With automatic sleep enabled and Wi-Fi initially on, the physical Kindle fetched at startup, then completed two RTC wakes and two more successful syncs. Neither scheduled wake forced a full refresh. This short trial used a five-second idle timeout and a 22-second sync interval. With Wi-Fi initially off, a second trial used a 26-second sync interval. The Kindle reconnected and fetched at startup and after an RTC wake, then restored both Wi-Fi properties to off. The firmware needed a brief retry to confirm the restored settings.
 
 On the physical PW3, the difference between the boot and monotonic clocks briefly fell from 417398 ms to 413102 ms while awake. Its recovery appeared in the log as `wake early asleep_ms=4296` followed by a full refresh with zero changed writes. Each false wake also reset the active touch. The backend now keeps the largest observed total sleep time. With event mode restored and that fix installed, the device logged no resume refreshes in the first 30 seconds, down from four in a four-second sample.
+
+With the stock GUI active and Wi-Fi already connected, a headless Diagnostics session on the physical PW3 reported the assigned IPv4 address, gateway reachability, a listening SSH port and ten minutes remaining. SSH from the laptop succeeded. Ending the session returned the status to inactive with both firmware switches still on. Recovery from a failed association after suspend still needs a physical test.
 
 ## Optional telemetry
 

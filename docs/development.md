@@ -61,7 +61,9 @@ The calendar's Montserrat font is generated from the TTF and SIL Open Font Licen
 
 Hold the battery indicator for about two seconds. The Diagnostics screen captures sync timing and errors, snapshot coverage and cache state, E Ink refresh counts and the last refresh reason, and battery, awake uptime, wake and clock readings. **Refresh readings** captures a new set of values. **Done** returns to the calendar without resetting its view or page. The diagnostics screen omits credentials and event titles.
 
-On the Kindle, tap **Connect Wi-Fi** to let the firmware reconnect to a saved network for SSH. The session continues after **Done**. The calendar restores the prior Wi-Fi settings after ten minutes, when you tap **End Wi-Fi session**, or on a normal exit. If a sync is in progress when the session ends, restoration waits for it to finish. SSH uses the Kindle's existing SSH server and current IP address.
+On the Kindle, tap **Connect Wi-Fi** to reconnect to a saved network for SSH. The calendar stays awake for ten minutes, even after **Done**. The countdown appears only in Diagnostics. The calendar restores the prior Wi-Fi settings on expiry, **End Wi-Fi session** or normal exit. If a sync is in progress, restoration waits for it to finish.
+
+Connect and **Refresh readings** check the firmware connection state, the IPv4 address and default route on `wlan0`, a ping to that gateway and a local TCP listener on port 22. The result is a snapshot. Refreshing leaves the original deadline intact. If connectivity still fails after 15 seconds, Diagnostics can toggle Wi-Fi once per session and check for another 15 seconds. It defers recovery during sync and skips the toggle if an IPv4 SSH connection is established. A gateway that ignores ping can trigger this recovery. Automatic sync and telemetry never run this probe.
 
 ## Telemetry checks
 

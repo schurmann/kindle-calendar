@@ -117,17 +117,19 @@ native.setFrontLight = level => {
             script = Path(path) / "diagnostics.js"
             script.write_bytes(b"""
 native.battery = () => ({ percent: 42, status: "Discharging" });
-const realDiagnostics = native.diagnostics;
+const initialReadings = native.diagnostics();
 let diagnosticReads = 0;
 native.diagnostics = () => ({
-    ...realDiagnostics(), awakeSeconds: ++diagnosticReads * 60,
+    ...initialReadings, awakeSeconds: Math.min(++diagnosticReads, 2) * 60,
 });
 let wifiSession = "inactive";
 let wifiStartAttempts = 0;
-native.wifiSession = () => wifiSession;
+native.wifiSession = () => ({state: wifiSession, minutes: wifiSession === "inactive" ? 0 : 10,
+    ip: wifiSession === "connected" ? "192.168.1.86" : "", ssh: true});
+native.refreshWifi = () => { if (wifiSession === "connecting") wifiSession = "connected"; };
 native.setWifiSession = enabled => {
     if (enabled && ++wifiStartAttempts === 1) return false;
-    wifiSession = enabled ? "active" : "inactive";
+    wifiSession = enabled ? "connecting" : "inactive";
     return true;
 };
 """ + Path(SCRIPT).read_bytes())
@@ -143,6 +145,7 @@ native.setWifiSession = enabled => {
                 + tap(160, 1360) + shot("updated")
                 + tap(450, 1360) + shot("wifi-failed")
                 + tap(450, 1360) + shot("wifi-active")
+                + tap(160, 1360) + shot("wifi-connected")
                 + tap(450, 1360) + shot("wifi-ended")
                 + tap(930, 1360) + shot("restored")
                 + "quit\n"
@@ -163,6 +166,8 @@ native.setWifiSession = enabled => {
             self.assertNotEqual(image("diagnostics"), image("updated"))
             self.assertNotEqual(image("updated"), image("wifi-failed"))
             self.assertNotEqual(image("wifi-failed"), image("wifi-active"))
+            self.assertNotEqual(image("wifi-active"), image("wifi-connected"))
+            self.assertNotEqual(image("wifi-connected"), image("wifi-ended"))
             self.assertEqual(image("updated"), image("wifi-ended"))
             self.assertEqual(image("page-two"), image("restored"))
 
