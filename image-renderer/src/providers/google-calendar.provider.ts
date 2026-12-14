@@ -65,8 +65,11 @@ export class GoogleCalendarProvider implements CalendarProvider {
     if (events) {
       this.events = events;
     } else {
-      const auth = new google.auth.GoogleAuth({
-        credentials: getGoogleAuthCredentials(env),
+      const credentials = getGoogleAuthCredentials(env);
+      const auth = new google.auth.JWT({
+        email: credentials.client_email,
+        key: credentials.private_key,
+        keyId: credentials.private_key_id,
         scopes: CALENDAR_CONFIG.SCOPES,
       });
       this.events = google.calendar({ version: "v3", auth }).events;
