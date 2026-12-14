@@ -197,16 +197,8 @@ lv.lv_label_set_text(text, "Åsa äter öl · åäö ÅÄÖ");
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
-                requests.append(self.path)
-                self.send_response(204)
-                self.end_headers()
-
-            def do_GET(self):
-                requests.append(self.path)
-                for _ in range(100):
-                    if "/api/v1/telemetry" in requests:
-                        break
-                    time.sleep(0.01)
+                requests.append((self.command, self.path))
+                self.rfile.read(int(self.headers["Content-Length"]))
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(json.dumps(payload).encode())
@@ -253,38 +245,58 @@ if (untilMorning < 6 * 3600 || untilMorning > 8 * 3600)
                         service()
                         time.sleep(0.25)
                         service()
-                        self.assertCountEqual(requests, ["/api/v1/calendar", "/api/v1/telemetry"])
+                        self.assertEqual(requests, [("POST", "/api/v1/calendar")])
                     finally:
                         client.communicate("quit\n", timeout=10)
             finally:
                 server.shutdown()
                 worker.join()
 
-    def test_reports_are_absolute_and_do_not_hold_up_sync(self):
-        reports, paths = [], []
-        release = threading.Event()
+    def test_one_authenticated_exchange_per_sync_and_independent_outcomes(self):
+        requests = []
+        reports = []
+        # The first exchange outlasts the former upload timeout. A bad calendar
+        # and a provider failure must each preserve the previously saved bytes.
+        outcomes = ["accepted", "accepted", "accepted", "storage-error", "invalid",
+                    "disabled", "ignored", None, "private response text"]
         payload = dict(version=1, timeZone="UTC", today=DATE, start="2026-12-01",
                        end="2027-01-01", generatedAt="2026-12-07T08:00:00Z", occurrences=[])
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            def handle(self):
+                # Act as a loopback SOCKS5 proxy. Delay the first CONNECT reply
+                # so curl cannot send even the HTTP headers for 3.2 seconds.
+                self.connection.settimeout(8)
+                version, methods = self.rfile.read(2)
+                options = self.rfile.read(methods)
+                assert version == 5 and 0 in options
+                self.wfile.write(bytes([5, 0]))
+                connect = self.rfile.read(4)
+                assert connect == bytes([5, 1, 0, 3])
+                length = self.rfile.read(1)[0]
+                host, port = self.rfile.read(length), self.rfile.read(2)
+                assert host == b"calendar.invalid" and port == bytes([0, 80])
+                if not requests:
+                    time.sleep(3.2)
+                self.wfile.write(bytes([5, 0, 0, 1, 127, 0, 0, 1, 0, 80]))
+                super().handle()
+
             def do_POST(self):
-                raw = self.rfile.read(int(self.headers["Content-Length"]))
-                reports.append((self.path, self.headers.get("Authorization"), json.loads(raw)))
-                if len(reports) == 1:
-                    release.wait(timeout=5)
-                self.send_response(503)
+                index = len(requests)
+                requests.append((self.command, self.path, self.headers.get("Authorization"),
+                                 self.headers.get("Content-Type")))
+                reports.append(self.rfile.read(int(self.headers["Content-Length"])))
+                self.send_response(500 if index == 2 else 200)
+                if outcomes[index]:
+                    self.send_header("x-calendar-telemetry", outcomes[index])
                 self.end_headers()
+                # Even a valid-looking snapshot in a 500 must be ignored.
+                body = dict(payload, generatedAt=f"2026-12-07T08:00:0{index}Z")
+                self.wfile.write(b'{"version":99}' if index == 1 else json.dumps(body).encode())
 
             def do_GET(self):
-                paths.append((self.path, self.headers.get("Authorization")))
-                # Allow the concurrent upload to arrive even under emulation.
-                for _ in range(100):
-                    if len(reports) >= len(paths):
-                        break
-                    time.sleep(0.01)
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b'{"version":99}' if len(paths) == 2 else json.dumps(payload).encode())
+                requests.append((self.command, self.path))
+                self.send_error(405)
 
             def log_message(self, *_):
                 pass
@@ -292,55 +304,108 @@ if (untilMorning < 6 * 3600 || untilMorning > 8 * 3600)
         with tempfile.TemporaryDirectory() as path, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             cache = Path(path) / "snapshot.json"
             netrc = Path(path) / "netrc"
-            netrc.write_text("machine 127.0.0.1 login test password secret\n")
+            netrc.write_text("machine calendar.invalid login test password secret\n")
             netrc.chmod(0o600)
+            script = Path(path) / "sync.js"
+            statuses = outcomes[:-2] + ["Unconfirmed", "Unconfirmed"]
+            script.write_text(Path(SCRIPT).read_text() + f"\nconst statuses = {json.dumps(statuses)};\n" + """
+const receiveSync = appSync;
+let attempt = 0;
+appSync = json => {
+    const index = attempt++;
+    const before = native.readCache();
+    const accepted = receiveSync(json);
+    const diagnostics = native.diagnostics();
+    if (diagnostics.telemetryStatus !== statuses[index]) throw Error("Unexpected outcome " + index);
+    if (!!diagnostics.syncError !== (index === 2)) throw Error("Unexpected calendar error " + index);
+    if (accepted !== (index !== 1 && index !== 2)) throw Error("Unexpected acceptance " + index);
+    if (native.readCache() !== (accepted ? json : before)) throw Error("Unexpected cache " + index);
+    if (attempt < statuses.length) native.syncNow();
+    return accepted;
+};
+""")
             env = environment(CALENDAR_CACHE=str(cache), CALENDAR_NETRC=str(netrc), CALENDAR_TELEMETRY="1",
-                              CALENDAR_API_URL=f"http://127.0.0.1:{server.server_port}/api/v1/calendar",
-                              NO_PROXY="127.0.0.1")
+                              CALENDAR_API_URL="http://calendar.invalid/api/v1/calendar",
+                              http_proxy=f"socks5h://127.0.0.1:{server.server_port}",
+                              NO_PROXY="", no_proxy="")
             worker = threading.Thread(target=server.serve_forever)
             worker.start()
             try:
-                with subprocess.Popen(BINARY + ["--headless", SCRIPT], env=env, text=True,
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
-                    def service(commands=""):
-                        client.stdin.write(commands + "advance 20\nstats\n")
-                        client.stdin.flush()
-                        self.assertTrue(client.stdout.readline().startswith("presentations "))
-
+                with subprocess.Popen(BINARY + ["--headless", str(script)], env=env, text=True,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as client:
+                    final = json.dumps(dict(payload, generatedAt="2026-12-07T08:00:08Z"))
+                    deadline = time.monotonic() + 12
                     try:
-                        service()
-                        for _ in range(100):
-                            if reports:
+                        while time.monotonic() < deadline:
+                            client.stdin.write("advance 20\nstats\n")
+                            client.stdin.flush()
+                            self.assertTrue(client.stdout.readline().startswith("presentations "))
+                            if cache.exists() and cache.read_text() == final:
                                 break
-                            time.sleep(0.01)
-                        self.assertTrue(reports)
-                        deadline = time.monotonic() + 1.5
-                        while not cache.exists() and time.monotonic() < deadline:
-                            time.sleep(0.01)
-                            service()
-                        self.assertEqual(json.loads(cache.read_text()), payload)
-                        for attempt in (2, 3):
-                            for _ in range(100):
-                                service(tap(725, 1360))
-                                if len(reports) >= attempt:
-                                    break
-                                time.sleep(0.02)
-                            self.assertEqual(len(reports), attempt)
-                        self.assertEqual(paths, [("/api/v1/calendar", "Basic dGVzdDpzZWNyZXQ=")] * 3)
-                        self.assertEqual(json.loads(cache.read_text()), payload)
-                        for i, (url, auth, report) in enumerate(reports):
-                            self.assertEqual(url, "/api/v1/telemetry")
-                            self.assertEqual(auth, "Basic dGVzdDpzZWNyZXQ=")
-                            self.assertEqual(report["seq"], i + 1)
-                            self.assertEqual(report["run"], reports[0][2]["run"])
-                            self.assertEqual((report["success"], report["failure"]), [(0, 0), (1, 0), (1, 1)][i])
-                            self.assertNotIn("percent", report)
-                            self.assertNotIn("occurrences", report)
-                        self.assertGreater(reports[2][2]["syncMs"], reports[1][2]["syncMs"])
+                            time.sleep(0.02)
                     finally:
-                        client.communicate("quit\n", timeout=10)
+                        _, errors = client.communicate("quit\n", timeout=10)
+                    self.assertEqual(errors, "")
+                    self.assertEqual(cache.read_text(), final)
             finally:
-                release.set()
+                server.shutdown()
+                worker.join()
+            self.assertEqual(requests, [("POST", "/api/v1/calendar", "Basic dGVzdDpzZWNyZXQ=",
+                                         "application/json")] * len(outcomes))
+            self.assertTrue(all(len(body) <= 1024 for body in reports))
+            reports = [json.loads(body) for body in reports]
+            for i, report in enumerate(reports):
+                self.assertEqual(report["v"], 1)
+                self.assertEqual(report["seq"], i + 1)
+                self.assertEqual(report["run"], reports[0]["run"])
+                failures = max(0, min(i - 1, 2))
+                self.assertEqual((report["success"], report["failure"]), (i - failures, failures))
+                self.assertNotIn("percent", report)
+                self.assertNotIn("occurrences", report)
+            self.assertEqual(reports[0]["syncMs"], 0)
+            self.assertGreaterEqual(reports[1]["syncMs"], 3200)
+
+    def test_disabled_or_noncanonical_telemetry_uses_only_get(self):
+        requests = []
+        payload = dict(version=1, timeZone="UTC", today=DATE, start="2026-12-01",
+                       end="2027-01-01", generatedAt="2026-12-07T08:00:00Z", occurrences=[])
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append((self.command, self.path, self.headers.get("Content-Length")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(payload).encode())
+
+            do_POST = do_GET
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory() as path, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                for enabled, suffix in [("0", ""), ("1", "?test=1"), ("1", "#fragment"), ("1", "/other")]:
+                    cache = Path(path) / "snapshot.json"
+                    env = environment(CALENDAR_CACHE=str(cache), CALENDAR_TELEMETRY=enabled,
+                                      CALENDAR_API_URL=f"http://127.0.0.1:{server.server_port}/api/v1/calendar{suffix}",
+                                      NO_PROXY="127.0.0.1")
+                    with subprocess.Popen(BINARY + ["--headless", SCRIPT], env=env, text=True,
+                                          stdin=subprocess.PIPE) as client:
+                        for _ in range(250):
+                            client.stdin.write("advance 20\n")
+                            client.stdin.flush()
+                            if cache.exists():
+                                break
+                            time.sleep(0.02)
+                        client.communicate("quit\n", timeout=10)
+                    self.assertEqual(requests, [("GET", "/api/v1/calendar" + suffix.split("#")[0], None)])
+                    self.assertEqual(json.loads(cache.read_text()), payload)
+                    cache.unlink()
+                    requests.clear()
+            finally:
                 server.shutdown()
                 worker.join()
 

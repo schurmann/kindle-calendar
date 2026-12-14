@@ -9,7 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registerTelemetry } from "../src/telemetry";
+import { createApp } from "../src/app";
+import { projectSnapshot } from "../src/calendar-snapshot";
 
 const sample = {
   v: 1,
@@ -32,21 +33,29 @@ const sample = {
   light: 5,
   state: "Discharging",
 };
-const route = "/api/v1/telemetry";
+const calendar = "/api/v1/calendar";
+const outcome = "X-Calendar-Telemetry";
+const snapshot = projectSnapshot([], new Date("2026-12-07T08:00:00Z"), "UTC");
+
+function report(value: unknown, type = "application/json") {
+  return {
+    method: "POST",
+    body: typeof value === "string" ? value : JSON.stringify(value),
+    headers: { "Content-Type": type },
+  };
+}
+
 let dir: string;
 afterEach(() => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
-function fixture() {
+function fixture(provider = async () => snapshot) {
   dir = mkdtempSync(join(tmpdir(), "calendar-test-"));
   const file = join(dir, "state.json");
   let time = 10_000;
   function start() {
-    const app = new Hono();
-    app.onError((_, c) => c.body(null, 500));
-    registerTelemetry(app, { CALENDAR_TELEMETRY_FILE: file }, () => time);
-    return app;
+    return createApp({ CALENDAR_TELEMETRY_FILE: file }, provider, () => time);
   }
   let app = start();
   return {
@@ -57,15 +66,15 @@ function fixture() {
     advance(ms = 1000) {
       time += ms;
     },
-    async post(value: unknown, type = "application/json") {
-      const body = typeof value === "string" ? value : JSON.stringify(value);
-      return (
-        await app.request(route, {
-          method: "POST",
-          body,
-          headers: { "Content-Type": type },
-        })
-      ).status;
+    get app() {
+      return app;
+    },
+    async sync(value: unknown, type = "application/json") {
+      const response = await app.request(calendar, report(value, type));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(await response.json()).toEqual(snapshot);
+      return response.headers.get(outcome);
     },
     get() {
       return app.request("/metrics");
@@ -76,10 +85,15 @@ function fixture() {
   };
 }
 
-test("the storage path opts in to both routes", async () => {
-  const disabled = new Hono();
-  registerTelemetry(disabled, {});
-  expect((await disabled.request(route, { method: "POST" })).status).toBe(404);
+test("calendar GET and POST work without telemetry storage or metrics", async () => {
+  const disabled = createApp({}, async () => snapshot);
+  const get = await disabled.request(calendar);
+  expect(get.status).toBe(200);
+  expect(get.headers.has(outcome)).toBe(false);
+  const post = await disabled.request(calendar, report(sample));
+  expect(post.status).toBe(200);
+  expect(post.headers.get(outcome)).toBe("disabled");
+  expect(await post.text()).toBe(await get.text());
   expect((await disabled.request("/metrics")).status).toBe(404);
   const api = fixture();
   const response = await api.get();
@@ -90,8 +104,8 @@ test("the storage path opts in to both routes", async () => {
   expect(readdirSync(dir)).toEqual([]);
 });
 
-test("shared API authentication covers calendar and telemetry and leaves metrics internal", async () => {
-  const { file } = fixture();
+test("ingress authenticates both calendar methods and leaves metrics internal", async () => {
+  const { app } = fixture();
   const proxy = new Hono();
   // Simulate the Ingress verifying credentials and stripping Authorization.
   const credentials = "Basic " + btoa("device:calendar");
@@ -100,26 +114,21 @@ test("shared API authentication covers calendar and telemetry and leaves metrics
     c.req.raw.headers.delete("Authorization");
     await next();
   });
-  proxy.get("/api/v1/calendar", (c) => c.body(null, 200));
-  registerTelemetry(proxy, { CALENDAR_TELEMETRY_FILE: file });
+  proxy.route("/", app);
   const post = (auth: string) =>
-    proxy.request(route, {
-      method: "POST",
-      body: JSON.stringify(sample),
+    proxy.request(calendar, {
+      ...report(sample),
       headers: { Authorization: auth, "Content-Type": "application/json" },
     });
-  expect((await proxy.request("/api/v1/calendar")).status).toBe(401);
-  expect((await post("")).status).toBe(401);
-  expect((await post("Basic " + btoa("device:wrong"))).status).toBe(401);
+  const get = (auth: string) =>
+    proxy.request(calendar, { headers: { Authorization: auth } });
+  for (const auth of ["", "Basic " + btoa("device:wrong")]) {
+    expect((await get(auth)).status).toBe(401);
+    expect((await post(auth)).status).toBe(401);
+  }
   expect(readdirSync(dir)).toEqual([]);
-  expect(
-    (
-      await proxy.request("/api/v1/calendar", {
-        headers: { Authorization: credentials },
-      })
-    ).status,
-  ).toBe(200);
-  expect((await post(credentials)).status).toBe(204);
+  expect((await get(credentials)).status).toBe(200);
+  expect((await post(credentials)).headers.get(outcome)).toBe("accepted");
   expect(await (await proxy.request("/metrics")).text()).toContain(
     "kindle_battery_percent 16",
   );
@@ -127,8 +136,8 @@ test("shared API authentication covers calendar and telemetry and leaves metrics
 
 test("rejects unbounded, malformed and private fields before persistence", async () => {
   const api = fixture();
-  expect(await api.post(sample, "text/plain")).toBe(415);
-  expect(await api.post(" ".repeat(1025))).toBe(413);
+  expect(await api.sync(sample, "text/plain")).toBe("unsupported-type");
+  expect(await api.sync(" ".repeat(1025))).toBe("too-large");
   for (const body of [
     "{",
     null,
@@ -155,13 +164,13 @@ test("rejects unbounded, malformed and private fields before persistence", async
       { partial: Number.MAX_SAFE_INTEGER + 1 },
     ].map((patch) => ({ ...sample, ...patch })),
   ])
-    expect(await api.post(body)).toBe(400);
+    expect(await api.sync(body)).toBe("invalid");
   expect(readdirSync(dir)).toEqual([]);
 });
 
 test("one durable snapshot, absolute counters, server freshness and no replay after reset", async () => {
   const api = fixture();
-  expect(await api.post(sample)).toBe(204);
+  expect(await api.sync(sample)).toBe("accepted");
   const response = await api.get();
   expect(response.headers.get("content-type")).toContain(
     "text/plain; version=0.0.4",
@@ -189,13 +198,13 @@ test("one durable snapshot, absolute counters, server freshness and no replay af
   api.advance();
   api.restart();
   expect(await api.text()).toBe(text);
-  expect(await api.post({ ...sample, percent: 1 })).toBe(204);
-  expect(await api.post({ ...sample, seq: 2, awakeMs: 1 })).toBe(409);
+  expect(await api.sync({ ...sample, percent: 1 })).toBe("ignored");
+  expect(await api.sync({ ...sample, seq: 2, awakeMs: 1 })).toBe("regression");
   expect(await api.text()).toBe(text);
   expect(
-    await api.post({ ...sample, seq: 3, awakeMs: 3456, percent: 14 }),
-  ).toBe(204);
-  await api.post({ ...sample, seq: 2 });
+    await api.sync({ ...sample, seq: 3, awakeMs: 3456, percent: 14 }),
+  ).toBe("accepted");
+  expect(await api.sync({ ...sample, seq: 2 })).toBe("ignored");
   const fresh = await api.text();
   expect(fresh).toContain("kindle_awake_seconds_total 3.456\n");
   expect(fresh).toContain("kindle_last_seen_timestamp_seconds 11\n");
@@ -203,7 +212,7 @@ test("one durable snapshot, absolute counters, server freshness and no replay af
   expect(readdirSync(dir)).toEqual(["state.json"]);
   expect(readFileSync(api.file, "utf8")).not.toContain("upload");
   expect(
-    await api.post({
+    await api.sync({
       ...sample,
       run: 2000,
       awakeMs: 10,
@@ -211,9 +220,9 @@ test("one durable snapshot, absolute counters, server freshness and no replay af
       amps: undefined,
       state: undefined,
     }),
-  ).toBe(204);
+  ).toBe("accepted");
   api.restart();
-  await api.post({ ...sample, seq: 99 });
+  expect(await api.sync({ ...sample, seq: 99 })).toBe("ignored");
   const reset = await api.text();
   expect(reset).toContain("kindle_awake_seconds_total 0.01\n");
   expect(reset).not.toContain("kindle_battery_percent");
@@ -223,23 +232,23 @@ test("one durable snapshot, absolute counters, server freshness and no replay af
 
 test("charging, rising capacity and long gaps break discharge history", async () => {
   const api = fixture();
-  await api.post(sample);
+  expect(await api.sync(sample)).toBe("accepted");
   api.advance();
-  await api.post({ ...sample, seq: 2, state: "Charging" });
+  await api.sync({ ...sample, seq: 2, state: "Charging" });
   expect(await api.text()).toContain("kindle_battery_charging 1");
   expect(await api.text()).not.toContain("kindle_discharge_start");
   api.advance();
-  await api.post({ ...sample, seq: 3 });
+  await api.sync({ ...sample, seq: 3 });
   expect(await api.text()).toContain(
     "kindle_discharge_start_timestamp_seconds 12\n",
   );
   api.advance();
-  await api.post({ ...sample, seq: 4, percent: 17 });
+  await api.sync({ ...sample, seq: 4, percent: 17 });
   expect(await api.text()).toContain(
     "kindle_discharge_start_timestamp_seconds 13\n",
   );
   api.advance(11 * 3600_000);
-  await api.post({ ...sample, seq: 5 });
+  await api.sync({ ...sample, seq: 5 });
   expect(await api.text()).toContain(
     "kindle_discharge_start_timestamp_seconds 39613\n",
   );
@@ -247,13 +256,48 @@ test("charging, rising capacity and long gaps break discharge history", async ()
 
 test("failed persistence does not publish or roll back corrupt state", async () => {
   const api = fixture();
-  await api.post(sample);
+  expect(await api.sync(sample)).toBe("accepted");
   const old = await api.text();
   rmSync(dir, { recursive: true });
-  expect(await api.post({ ...sample, seq: 2, percent: 5 })).toBe(500);
+  expect(await api.sync({ ...sample, seq: 2, percent: 5 })).toBe(
+    "storage-error",
+  );
   expect(await api.text()).toBe(old);
   const corrupt = fixture();
   writeFileSync(corrupt.file, "bad data");
-  expect(await corrupt.post(sample)).toBe(500);
+  expect(await corrupt.sync(sample)).toBe("storage-error");
   expect(readFileSync(corrupt.file, "utf8")).toBe("bad data");
+});
+
+test("calendar POST enforces the byte limit even without Content-Length", async () => {
+  const { app } = fixture();
+  const bytes = new TextEncoder().encode(JSON.stringify(sample).padEnd(1024));
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.enqueue(new Uint8Array([32]));
+      controller.close();
+    },
+  });
+  const response = await app.request(calendar, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+  });
+  expect(response.headers.get(outcome)).toBe("too-large");
+  expect(await response.json()).toEqual(snapshot);
+  expect(readdirSync(dir)).toEqual([]);
+});
+
+test("provider failure preserves telemetry and the calendar error", async () => {
+  const api = fixture(async () => {
+    throw Error("private provider details");
+  });
+  const response = await api.app.request(calendar, report(sample));
+  expect(response.status).toBe(500);
+  expect(response.headers.get(outcome)).toBe("accepted");
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(await response.text()).toBe("Internal Server Error");
+  api.restart();
+  expect(await api.text()).toContain("kindle_last_seen_timestamp_seconds 10\n");
 });

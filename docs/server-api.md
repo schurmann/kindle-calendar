@@ -1,6 +1,6 @@
 # Calendar snapshot API
 
-`GET /api/v1/calendar` returns JSON with `Cache-Control: private, no-store`. The Hono server uses its existing provider and credentials. `CALENDAR_PROVIDER=mock` selects development data. `CALENDAR_TIME_ZONE` sets the IANA calendar zone and defaults to the server's local zone. Configure access controls for this route when deploying the server. Clients can use a curl netrc file for HTTP Basic credentials.
+`GET /api/v1/calendar` and `POST /api/v1/calendar` return the same v1 snapshot JSON with `Cache-Control: private, no-store`. The Hono server uses its existing provider and credentials. `CALENDAR_PROVIDER=mock` selects development data. `CALENDAR_TIME_ZONE` sets the IANA calendar zone and defaults to the server's local zone. Configure access controls for this route when deploying the server. Clients can use a curl netrc file for HTTP Basic credentials.
 
 ```json
 {
@@ -29,4 +29,23 @@ Set `CALENDAR_SYNC_QUIET_HOURS=22:00-07:00` to defer automatic requests until 07
 
 Timed rows include an optional `endsAt` UTC timestamp. Continuation rows carry the same end instant. Clients hide ended timed occurrences on the current civil date, retain ongoing and all-day events, and keep historical dates available. Cached snapshots from older servers still render and acquire end times on the next successful sync. Keep the Kindle's configured `TZ` aligned with `CALENDAR_TIME_ZONE` so the offline day rolls over at the same local midnight.
 
-See [battery telemetry](telemetry.md#report-contract) for the opt-in telemetry routes. Apply the same Ingress authentication policy to `POST /api/v1/telemetry` and `GET /api/v1/calendar`. Hono relies on the upstream check for both routes. `GET /metrics` is unauthenticated and should stay on the internal network. Neither route includes calendar data.
+## One exchange per sync
+
+With `CALENDAR_TELEMETRY=1`, the Kindle sends a [v1 report](telemetry.md#report-contract) as the entire `application/json` body of **POST /api/v1/calendar**. The report limit is 1024 bytes. Use **GET /api/v1/calendar** without a body when reporting is off, the URL is ineligible or a report cannot be prepared. Both methods use the same credentials, six-second connect timeout, 20-second overall curl timeout and 4 MiB snapshot limit. The client never follows redirects, retries or sends a second request to recover from an unsuccessful POST.
+
+HTTP status and response body describe the calendar. The server processes the report before loading the calendar and sets the `X-Calendar-Telemetry` response header on POST, including on a provider failure. A failed calendar fetch can therefore return 500 with `accepted`. A successful calendar fetch can return 200 with `storage-error`. The client validates and caches only the snapshot body. A missing or unknown header leaves the report unconfirmed.
+
+| POST response header value | Report result |
+| --- | --- |
+| `accepted` | Saved atomically |
+| `ignored` | Duplicate or older report, last-seen unchanged |
+| `disabled` | No server storage configured |
+| `invalid` | Missing or malformed JSON, unknown field or invalid value |
+| `regression` | A counter decreased in a newer report in the same run |
+| `too-large` | Declared or streamed size over 1024 bytes |
+| `unsupported-type` | Media type other than application/json |
+| `storage-error` | Could not load or replace telemetry state |
+
+The current attempt completes after the request body is built, so its completed counters arrive in the next report.
+
+Ingress must authenticate **both methods** on the calendar path. Hono relies on this upstream check. Keep unauthenticated `GET /metrics` internal. See the [deployment checks](deployment.md#optional-telemetry).

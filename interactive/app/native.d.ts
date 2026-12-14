@@ -7,6 +7,7 @@ type CalendarDiagnostics = {
   lastAttempt: number;
   nextSyncSeconds: number;
   syncError: string;
+  telemetryStatus: string;
   syncInFlight: boolean;
   full: number;
   partial: number;

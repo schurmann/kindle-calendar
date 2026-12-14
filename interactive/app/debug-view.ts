@@ -35,6 +35,7 @@ function captureDebugReadings(): void {
       ["Last success", diagnosticsTime(Math.floor(lastSyncSuccess / 1000))],
       ["Next sync", nextSync],
       ["Last error", invalidSnapshot ? "Invalid calendar snapshot" : data.syncError || "None"],
+      ["Telemetry", data.telemetryStatus],
       ["Cache", cacheStatus],
       ["Snapshot generated", snapshot ? diagnosticsTime(Math.floor(Date.parse(snapshot.generatedAt) / 1000)) : "None"],
       ["Loaded dates", snapshot ? snapshot.start + " to " + plusDays(snapshot.end, -1) : "None"],
@@ -69,7 +70,7 @@ function showDebugView(parent: LvObject, sections: DiagnosticsSection[]): void {
     for (const [heading, value] of section.readings) {
       label(parent, heading, 12, y, 352, muted);
       label(parent, value, 376, y, layoutWidth - 376);
-      y += 47;
+      y += 44;
     }
     y += 26;
   }

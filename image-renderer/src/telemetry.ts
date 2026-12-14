@@ -200,51 +200,68 @@ function save(path: string, snapshot: Snapshot) {
   }
 }
 
+type Outcome =
+  | "accepted"
+  | "ignored"
+  | "invalid"
+  | "regression"
+  | "too-large"
+  | "unsupported-type"
+  | "storage-error";
+
 export function registerTelemetry(
   app: Hono,
   env: NodeJS.ProcessEnv,
   now = Date.now,
 ) {
+  if (!env.CALENDAR_TELEMETRY_FILE) return async () => "disabled" as const;
   const path = env.CALENDAR_TELEMETRY_FILE;
-  if (!path) return;
 
-  // One writer. Read, compare and rename synchronously after reading the bounded
-  // request so overlapping uploads cannot commit in reverse order.
   let latest: Snapshot | undefined;
-  // The same upstream API authentication protects this route and /api/v1/calendar.
-  app.post("/api/v1/telemetry", async (c) => {
-    c.header("Cache-Control", "private, no-store");
+
+  async function ingest(request: Request): Promise<Outcome> {
     if (
-      c.req.header("Content-Type")?.split(";")[0].trim().toLowerCase() !==
-      "application/json"
+      request.headers
+        .get("Content-Type")
+        ?.split(";")[0]
+        .trim()
+        .toLowerCase() !== "application/json"
     )
-      return c.body(null, 415);
+      return "unsupported-type";
     const limit = 1024;
-    if (Number(c.req.header("Content-Length")) > limit)
-      return c.body(null, 413);
-    const reader = c.req.raw.body?.getReader();
-    if (!reader) return c.body(null, 400);
+    if (Number(request.headers.get("Content-Length")) > limit)
+      return "too-large";
     let r: unknown;
     try {
+      const reader = request.body?.getReader();
+      if (!reader) return "invalid";
       const bytes = new Uint8Array(limit);
       let offset = 0;
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         if (offset + value.length > limit) {
-          void reader.cancel();
-          return c.body(null, 413);
+          void reader.cancel().catch(() => {});
+          return "too-large";
         }
         bytes.set(value, offset);
         offset += value.length;
       }
       r = JSON.parse(new TextDecoder().decode(bytes.subarray(0, offset)));
     } catch {
-      return c.body(null, 400);
+      return "invalid";
     }
     const received = now();
-    if (!valid(r) || r.run > received + 300_000) return c.body(null, 400);
-    const report = r;
+    if (!valid(r) || r.run > received + 300_000) return "invalid";
+    try {
+      return commit(r, received);
+    } catch {
+      return "storage-error";
+    }
+  }
+
+  // Never yield between checking the sequence and publishing the saved state.
+  function commit(report: Report, received: number): Outcome {
     latest ??= load(path);
     const old = latest?.report;
     if (
@@ -252,13 +269,13 @@ export function registerTelemetry(
       (report.run < old.run ||
         (report.run === old.run && report.seq <= old.seq))
     )
-      return c.body(null, 204);
+      return "ignored";
     if (
       old &&
       report.run === old.run &&
       counters.some((k) => report[k] < old[k])
     )
-      return c.body(null, 409);
+      return "regression";
 
     const next: Snapshot = { report, received };
     if (report.state === "Discharging" && report.percent !== undefined) {
@@ -273,8 +290,8 @@ export function registerTelemetry(
     }
     save(path, next);
     latest = next;
-    return c.body(null, 204);
-  });
+    return "accepted";
+  }
 
   app.get("/metrics", (c) => {
     c.header("Cache-Control", "private, no-store");
@@ -282,4 +299,6 @@ export function registerTelemetry(
     c.header("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
     return c.body(latest ? metrics(latest) : "");
   });
+
+  return ingest;
 }

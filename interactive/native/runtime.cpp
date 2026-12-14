@@ -231,28 +231,28 @@ struct WifiCheck {
     }
 } wifi_check;
 
-SyncAccess sync_access() {
-    if (wifi_check.cycling()) return SyncAccess::Wait;
-    if (!manage_wifi_for_sync) return SyncAccess::Connected;
+bool can_start_sync() {
+    if (wifi_check.cycling()) return false;
+    if (!manage_wifi_for_sync) return true;
     if (sync_wait_ms() != 0) {
         wifi_connect_until.reset();
-        return SyncAccess::Wait;
+        return false;
     }
     auto now = Clock::now();
     if (!wifi_connect_until) {
-        if (!enable_wifi()) return SyncAccess::CalendarOnly; // Let curl report the transport failure.
+        if (!enable_wifi()) return true; // Let curl report the transport failure.
         now = Clock::now();
         wifi_connect_until = now + wifi_connect_timeout;
         wifi_check_at = now;
     }
-    if (now < wifi_check_at) return SyncAccess::Wait;
+    if (now < wifi_check_at) return false;
     const bool connected = wifi_connected();
     if (connected || Clock::now() >= *wifi_connect_until) {
         wifi_connect_until.reset();
-        return connected ? SyncAccess::Connected : SyncAccess::CalendarOnly;
+        return true;
     }
     wifi_check_at = std::min(*wifi_connect_until, Clock::now() + std::chrono::seconds(1));
-    return SyncAccess::Wait;
+    return false;
 }
 #endif
 
@@ -353,6 +353,7 @@ JSValue diagnostics(JSContext *ctx, JSValueConst, int, JSValueConst *) {
     number("lastAttempt", sync.last_attempt);
     number("nextSyncSeconds", sync.next_seconds);
     string("syncError", sync.error.c_str());
+    string("telemetryStatus", sync.telemetry);
     bool sync_in_progress = sync.in_flight;
 #ifdef CALENDAR_KINDLE
     sync_in_progress |= wifi_connect_until.has_value();
@@ -546,16 +547,16 @@ void start_app(const char *script, bool manage_sync_wifi) {
 
 void service_app() {
 #ifdef CALENDAR_KINDLE
-    const auto access = sync_access();
+    const bool can_start = can_start_sync();
 #else
-    const auto access = SyncAccess::Connected;
+    const bool can_start = true;
 #endif
     service_sync([](const std::optional<std::string> &snapshot) {
         JSValue value = snapshot ? JS_NewStringLen(context, snapshot->data(), snapshot->size()) : JS_NULL;
         const bool accepted = call(sync_callback, 1, &value);
         JS_FreeValue(context, value);
         return accepted;
-    }, access);
+    }, can_start);
 #ifdef CALENDAR_KINDLE
     const auto now = Clock::now();
     if (wifi_session_until && now >= *wifi_session_until) {

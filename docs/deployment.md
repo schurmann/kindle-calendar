@@ -49,4 +49,20 @@ With the stock GUI active and Wi-Fi already connected, a headless Diagnostics se
 
 ## Optional telemetry
 
-See [battery telemetry and Grafana](telemetry.md) for private server storage, credentials, the read-only PW3 check and a 48–72 hour light-level-5 trial. The telemetry build still needs a device run.
+See [battery telemetry and Grafana](telemetry.md) for private server storage, credentials, the read-only PW3 check and a 48–72 hour light-level-5 trial. Deploy the server before enabling telemetry on the Kindle. To switch back to GET, unset `CALENDAR_TELEMETRY` and restart the client.
+
+1. Expose only the exact path `/api/v1/calendar` and authenticate both GET and POST. In the homelab, Caddy proxies the Kindle host to the gateway. The Kindle Helm chart’s `templates/httproute.yaml` matches the calendar path without a method filter. The Istio gateway’s `security.yaml` applies the oauth2-proxy policy to the Kindle host. Keep `/metrics` internal.
+2. Use a single writer and a private persistent telemetry volume. Verify through live ingress that missing and incorrect credentials cannot access either calendar method. With valid credentials, check calendar GET and POST and header forwarding. A malformed report should yield `invalid` with a usable snapshot when storage is enabled. Use an isolated test store for synthetic reports to avoid superseding the device’s real sequence.
+3. Install the matching Kindle binary and JS together. Keep the existing URL and netrc and enable `CALENDAR_TELEMETRY=1`. Verify that device curl can extract `X-Calendar-Telemetry` using `--write-out` with `%header{x-calendar-telemetry}`. Check Diagnostics after a manual sync and a scheduled RTC wake. Confirm one calendar POST per attempt at ingress, advancing last-seen for fresh reports, previous-attempt counters in the next report, Wi-Fi restoration and normal suspend.
+
+### Single-request verification
+
+With the previous client, some physical wake cycles showed successful calendar GETs without corresponding telemetry POSTs at ingress. A 3.2-second connection delay reproduced the missed upload locally. The cause on the device is unconfirmed.
+
+**Host and ARM QEMU.** Both headless suites passed with a loopback proxy delaying connection setup by 3.2 seconds. Both use host curl.
+
+**Live ingress and physical PW3, 2026-12-14.** One sync received 503 during the single-writer Recreate rollout. Missing and incorrect credentials received 302 on both calendar methods. After rollout, device curl 7.86.0 received 200 and calendar JSON for authenticated GET and for POST with an invalid report. It extracted `invalid` from the POST response header.
+
+The updated Kindle client started at 09:16:57 UTC. Ingress logged one calendar POST returning 200. The server stored sequence 1, the metrics endpoint reflected its receipt time and the Kindle replaced its cache. The existing settings and netrc were preserved.
+
+At 09:26:35 UTC, ingress recorded a second calendar POST returning 200. Sequence 2 reported one completed success, zero failures, 437.5 seconds asleep and one early wake. Ingress recorded one request per sync. A scheduled RTC wake remains unverified for this build.

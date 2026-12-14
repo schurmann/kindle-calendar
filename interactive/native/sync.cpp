@@ -11,15 +11,12 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <signal.h>
-#include <spawn.h>
 #include <stdexcept>
 #include <string_view>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
-
-extern char **environ;
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -29,8 +26,8 @@ Clock::time_point next;
 bool manual_request = false;
 pid_t child = -1;
 Clock::time_point fetch_started;
-std::string telemetry_url;
-pid_t upload = -1;
+int outcome_fd = -1;
+const char *telemetry_status = "Off";
 int64_t run_ms = 0, sequence = 0;
 int output = -1;
 const char *url;
@@ -110,93 +107,117 @@ std::optional<std::string> read_snapshot(int fd) {
     }
 }
 
-std::vector<const char *> curl_arguments(const char *timeout, const char *limit) {
+std::vector<const char *> curl_arguments(bool post) {
     std::vector<const char *> args{
-        "curl", "-q", "--fail", "--silent", "--max-time", timeout,
-        "--connect-timeout", "6", "--max-filesize", limit, "--proto", "=https,http", "--globoff"
+        "curl", "-q", "--fail", "--silent", "--max-time", "20",
+        "--connect-timeout", "6", "--max-filesize", "4194304", "--proto", "=https,http", "--globoff"
     };
     if (const char *netrc = std::getenv("CALENDAR_NETRC"))
         args.insert(args.end(), {"--netrc-file", netrc});
+    if (post) args.insert(args.end(), {
+        "--header", "Content-Type: application/json", "--data-binary", "@-",
+        "--write-out", "%{stderr}%header{x-calendar-telemetry}"
+    });
+    args.insert(args.end(), {"--", url, nullptr});
     return args;
 }
 
 void configure_telemetry() {
     const auto enabled = std::getenv("CALENDAR_TELEMETRY");
     if (!enabled || std::strcmp(enabled, "1") || !remote_enabled()) return;
-    // Only the canonical sibling endpoint. Never forward a query, credentials
-    // embedded in a URL or redirects to another origin.
+    telemetry_status = "Skipped";
+    // Only send reports to the canonical URL, without userinfo, query or fragment.
     const std::string_view api(url);
     const auto prefix = api.substr(0, 8) == "https://" ? 8 : api.substr(0, 7) == "http://" ? 7 : 0;
     if (!prefix) return;
     const auto path = api.find_first_of("/?#@", prefix);
     if (path == std::string_view::npos || path == prefix || api.substr(path) != "/api/v1/calendar") return;
-    telemetry_url = std::string(api.substr(0, path)) + "/api/v1/telemetry";
     run_ms = std::chrono::duration_cast<std::chrono::milliseconds>(WallClock::now().time_since_epoch()).count();
+    if (run_ms > 0) telemetry_status = "Pending";
 }
 
-// A POST never owns a deadline, Wi-Fi or the calendar output descriptor.
-// Reap opportunistically; cancel any unfinished upload when the GET ends.
-void reap_upload(bool cancel) {
-    if (upload <= 0) return;
-    pid_t result;
-    do { result = waitpid(upload, nullptr, WNOHANG); } while (result < 0 && errno == EINTR);
-    if (result != 0) upload = -1;
-    else if (cancel) kill(upload, SIGKILL);
-}
-
-void post_report(const Battery &battery) {
-    const auto body = telemetry_report(run_ms, sequence, battery);
-    auto args = curl_arguments("2", "1024");
-    args.insert(args.end(), {"--output", "/dev/null", "--header", "Content-Type: application/json",
-        "--data-binary", body.c_str(), "--", telemetry_url.c_str(), nullptr});
-#ifdef CALENDAR_KINDLE
-    execvp("curl", const_cast<char **>(args.data()));
-#else
-    if (posix_spawnp(&upload, "curl", nullptr, nullptr, const_cast<char **>(args.data()), environ))
-        upload = -1;
-#endif
-}
-
-void send_telemetry() {
-    if (telemetry_url.empty() || upload > 0) return;
-    ++sequence;
-#ifdef CALENDAR_KINDLE
-    // Read sysfs off the single-threaded Kindle UI path and replace this
-    // child with curl so cancellation covers both phases. Never unwind
-    // into the parent's shutdown handlers (including Wi-Fi restoration).
-    upload = fork();
-    if (upload != 0) return;
+std::string make_report() {
     try {
-        post_report(read_battery(true));
-    } catch (...) {}
-    _exit(127);
-#else
-    post_report({});
+        Battery battery;
+#ifdef CALENDAR_KINDLE
+        battery = read_battery(true);
 #endif
+        return telemetry_report(run_ms, sequence, battery);
+    } catch (...) {
+        return {};
+    }
+}
+
+// Keep the report out of argv and the snapshot file. A bounded report fits in
+// an empty Linux pipe before curl starts reading its stdin.
+bool report_input(const std::string &body) {
+    int input[2];
+    if (body.empty() || body.size() > 1024 || pipe(input) != 0) return false;
+    const bool ready = write(input[1], body.data(), body.size()) == static_cast<ssize_t>(body.size())
+        && dup2(input[0], STDIN_FILENO) >= 0;
+    close(input[0]);
+    close(input[1]);
+    return ready;
+}
+
+void finish_telemetry() {
+    if (outcome_fd < 0) return;
+    char buffer[32];
+    const auto count = read(outcome_fd, buffer, sizeof(buffer));
+    close(outcome_fd);
+    outcome_fd = -1;
+    const std::string_view outcome(buffer, count > 0 ? count : 0);
+    // Never pass arbitrary response headers or curl diagnostics to the UI.
+    telemetry_status = "Unconfirmed";
+    for (const char *known : {"accepted", "ignored", "disabled", "invalid", "regression",
+                              "too-large", "unsupported-type", "storage-error", "Skipped"})
+        if (outcome == known) telemetry_status = known;
 }
 
 bool fetch() {
+    if (run_ms > 0) telemetry_status = "Skipped";
     const char *temporary_dir = std::getenv("TMPDIR");
     std::string path = std::string(temporary_dir ? temporary_dir : "/tmp") + "/kindle-calendar.XXXXXX";
     output = mkstemp(&path[0]);
     if (output < 0) return false;
     unlink(path.c_str());
     fcntl(output, F_SETFD, FD_CLOEXEC);
-    posix_spawn_file_actions_t actions;
-    int error = posix_spawn_file_actions_init(&actions);
-    if (!error) {
-        error = posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO);
-        auto args = curl_arguments("20", "4194304");
-        args.insert(args.end(), {"--show-error", "--", url, nullptr});
-        if (!error) error = posix_spawnp(&child, "curl", &actions, nullptr,
-            const_cast<char **>(args.data()), environ);
-        posix_spawn_file_actions_destroy(&actions);
+    // A separate nonblocking channel keeps curl's write-out away from the
+    // snapshot, even for an HTTP error or a maliciously long outcome header.
+    int result[2] = {-1, -1};
+    const bool report = run_ms > 0 && pipe2(result, O_CLOEXEC | O_NONBLOCK) == 0;
+    if (report) ++sequence;
+    const auto get = curl_arguments(false);
+    const auto post = curl_arguments(true);
+#ifndef CALENDAR_KINDLE
+    // SDL can have other threads. Finish allocations before forking there.
+    const auto body = report ? make_report() : std::string{};
+#endif
+    child = fork();
+    if (child == 0) {
+        if (dup2(output, STDOUT_FILENO) < 0) _exit(127);
+        bool send = false;
+        if (report && dup2(result[1], STDERR_FILENO) >= 0) {
+#ifdef CALENDAR_KINDLE
+            // The Kindle is single-threaded. Read sysfs only in this child.
+            const auto body = make_report();
+#endif
+            send = report_input(body);
+            if (!send) (void)write(STDERR_FILENO, "Skipped", 7);
+        }
+        execvp("curl", const_cast<char **>((send ? post : get).data()));
+        _exit(127);
     }
-    if (!error) return true;
-    child = -1;
+    if (report) {
+        close(result[1]);
+        if (child > 0) {
+            outcome_fd = result[0];
+            telemetry_status = "Sending";
+        } else close(result[0]);
+    }
+    if (child > 0) return true;
     close(output);
     output = -1;
-    std::fprintf(stderr, "cannot start calendar synchronization: %s\n", std::strerror(error));
     return false;
 }
 }
@@ -278,14 +299,13 @@ bool request_sync() {
     return true;
 }
 
-void service_sync(bool (*deliver)(const std::optional<std::string> &), SyncAccess access) {
+void service_sync(bool (*deliver)(const std::optional<std::string> &), bool can_start) {
     if (!remote_enabled()) return;
-    reap_upload(false);
     if (child > 0) {
         int status = 0;
         pid_t completed = waitpid(child, &status, WNOHANG);
         if (completed == 0 || (completed < 0 && errno == EINTR)) return;
-        reap_upload(true);
+        finish_telemetry();
         std::optional<std::string> snapshot;
         if (completed > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0
             && lseek(output, 0, SEEK_SET) == 0) snapshot = read_snapshot(output);
@@ -301,13 +321,11 @@ void service_sync(bool (*deliver)(const std::optional<std::string> &), SyncAcces
         activity.completed_sync(Clock::now() - fetch_started, accepted);
     }
     const auto now = Clock::now();
-    if (access != SyncAccess::Wait && now >= next_attempt(now)) {
+    if (can_start && now >= next_attempt(now)) {
         manual_request = false;
         last_attempt = std::time(nullptr);
         fetch_started = now;
-        if (fetch()) {
-            if (access == SyncAccess::Connected) send_telemetry();
-        } else {
+        if (!fetch()) {
             last_error = "Could not start the request";
             next = Clock::now() + std::chrono::seconds(interval_seconds);
             deliver(std::nullopt);
@@ -320,7 +338,7 @@ SyncDiagnostics sync_diagnostics() {
     const auto now = Clock::now();
     const auto remaining = std::chrono::ceil<std::chrono::seconds>(next_attempt(now) - now).count();
     return {last_attempt, remote_enabled() && child <= 0 ? static_cast<int>(std::max<int64_t>(0, remaining)) : -1,
-        child > 0, last_error};
+        child > 0, last_error, telemetry_status};
 }
 
 int sync_wait_ms() {
@@ -335,14 +353,10 @@ bool sync_in_flight() { return child > 0; }
 void sync_resumed(std::chrono::milliseconds asleep) { next -= asleep; }
 
 void stop_sync() {
-    reap_upload(true);
-    if (upload > 0) {
-        while (waitpid(upload, nullptr, 0) < 0 && errno == EINTR) {}
-        upload = -1;
-    }
     if (child <= 0) return;
     kill(child, SIGKILL);
     while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
+    finish_telemetry();
     close(output);
     output = -1;
     child = -1;

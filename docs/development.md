@@ -67,7 +67,7 @@ Connect and **Refresh readings** check the firmware connection state, the IPv4 a
 
 ## Telemetry checks
 
-The server suite covers ingestion, replay, storage and exposition. The host suite also tests PW3 readings, the boot-clock regression, managed Wi-Fi accounting, a stalled upload and quiet hours. For the [dashboard](telemetry.md), run these from the repository root with Prometheus 3 promtool on PATH.
+The server suite covers ingestion, replay, storage and exposition. The host suite also tests PW3 readings, the boot-clock regression, managed Wi-Fi accounting, a delayed connection, independent calendar and telemetry outcomes, and quiet hours. For the [dashboard](telemetry.md), run these from the repository root with Prometheus 3 promtool on PATH.
 
 ```sh
 promtool check config --syntax-only monitoring/prometheus.yml

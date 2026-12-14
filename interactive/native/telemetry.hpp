@@ -23,5 +23,5 @@ inline std::string telemetry_report(int64_t run, int64_t sequence, const Battery
     if (battery.amps) json << R"(,"amps":)" << *battery.amps;
     if (!battery.status.empty()) json << R"(,"state":")" << battery.status << '"';
     json << '}';
-    return json.str();
+    return json ? json.str() : std::string{};
 }
