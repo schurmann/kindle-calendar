@@ -10,11 +10,11 @@ cd interactive
 build/desktop/calendar --desktop build/calendar.js
 ```
 
-With no `CALENDAR_API_URL`, the application uses sample events. Desktop settings include `CALENDAR_SCALE=0.5`, `CALENDAR_GRAY_LEVELS=4` and `CALENDAR_REFRESH_MS=120`. Left mouse input maps to the shared pointer path. Press and drag to swipe.
+Remote sync requires curl at runtime. With no `CALENDAR_API_URL`, the application uses sample events. Desktop settings include `CALENDAR_SCALE=0.5`, `CALENDAR_GRAY_LEVELS=4` and `CALENDAR_REFRESH_MS=120`. Left mouse input maps to the shared pointer path. Press and drag to swipe.
 
 ## Testing
 
-`make -C interactive test` exercises the TypeScript application through native LVGL with touch injection, a simulated LVGL clock, grayscale screenshot hashes, a loopback snapshot server and offline restart. Set `CALENDAR_TEST_NOW=YYYY-MM-DD` to fix the civil date manually. The headless protocol accepts `touch X Y DOWN`, `advance MILLISECONDS`, `shot PATH`, `stats` and `quit` as separate lines. HTTP synchronization uses real elapsed time.
+`make -C interactive test` runs the native activity tests, the TypeScript calendar clock checks, the headless LVGL interaction suite, and the Kindle lifecycle script tests with mocked services. The interaction suite covers touch injection, a simulated LVGL clock, grayscale screenshot hashes, a loopback snapshot server and offline restart. Set `CALENDAR_TEST_NOW=YYYY-MM-DD` to fix the civil date manually. The headless protocol accepts `touch X Y DOWN`, `advance MILLISECONDS`, `shot PATH`, `stats` and `quit` as separate lines. HTTP synchronization uses real elapsed time.
 
 ```sh
 cd interactive
@@ -29,11 +29,13 @@ The ARM headless suite exercises the compiled runtime, screenshots and cache beh
 
 The generator reads the selected C declarations from LVGL headers and emits C++ entry points and TypeScript signatures into `build/`. Add a supported declaration to the allowlist in `tools/generate.py` and rebuild. The upstream JSON metadata can support a broader generator when the additional C types justify it. Pointer lifetime, arrays, events and native buffers still need explicit ownership rules with either source.
 
-The host passes live LVGL object handles to JavaScript and invalidates them on deletion. `native.on` registers LVGL event handlers. Rebuild screens after an event returns, through the optional `appFrame` function. `appSwipe(dx, dy)` opts into discrete swipes. Leaving it out gives LVGL the full pointer stream for native gestures and scrolling. `appSync(json)` receives completed snapshot requests and returns whether the application accepted the response. A cache write failure still counts as accepted. The month grid demonstrates an application-defined TypeScript component that draws into an LVGL canvas.
+The host passes live LVGL object handles to JavaScript and invalidates them on deletion. `native.on` registers LVGL event handlers. Rebuild screens after an event returns, through the optional `appFrame` function. `appSwipe(dx, dy)` opts into discrete swipes. Leaving it out gives LVGL the full pointer stream for native gestures and scrolling. `appWait()` can provide the milliseconds until the application needs another frame. The host combines that deadline with its own sync and Wi-Fi deadlines. `appSync(json)` receives the response body as a string, or `null` on fetch failure, and returns whether the application accepted it. A cache write failure still counts as accepted. The month grid demonstrates an application-defined TypeScript component that draws into an LVGL canvas.
 
 A linked extension can implement `register_app_extension` using `native/runtime_api.hpp` and provide TypeScript declarations. Select its C++ filename stem with `APP_EXTENSION`. The calendar's canvas buffer and drawing functions are in `native/calendar_extension.cpp`. Applications run in separate processes and can pass their own JavaScript bundle after the backend argument. Treat installed bundles and extensions as trusted code.
 
 ## Calendar server
+
+The container uses Bun 1.4.5. Use the same version for local development and install dependencies from the lockfile. The mock provider runs without Google credentials.
 
 ```sh
 cd image-renderer
@@ -44,6 +46,8 @@ CALENDAR_PROVIDER=mock CALENDAR_TIME_ZONE=Europe/Stockholm bun run dev
 ```
 
 Then run the desktop application with `TZ=Europe/Stockholm`, `CALENDAR_API_URL=http://localhost:3000/api/v1/calendar` and optionally an absolute `CALENDAR_CACHE` path whose parent directory exists. The default cache is `kindle-calendar/snapshot.json` under `XDG_CACHE_HOME` or `~/.cache`.
+
+See [Google Calendar configuration](server-api.md#google-calendar-configuration) for running against real calendars.
 
 Build the server container locally from the repository root with `docker build -t kindle-calendar image-renderer`. Run a mock instance with `docker run --rm -p 127.0.0.1:3000:3000 -e CALENDAR_PROVIDER=mock kindle-calendar`. The `mise run publish` task builds and pushes the server image to GitHub Container Registry.
 
@@ -67,11 +71,10 @@ Connect and **Refresh readings** check the firmware connection state, the IPv4 a
 
 ## Telemetry checks
 
-The server suite covers ingestion, replay, storage and exposition. The host suite also tests PW3 readings, the boot-clock regression, managed Wi-Fi accounting, a delayed connection, independent calendar and telemetry outcomes, and quiet hours. For the [dashboard](telemetry.md), run these from the repository root with Prometheus 3 promtool on PATH.
+The server suite covers ingestion, replay, storage and exposition. The host suite also tests PW3 readings, the boot-clock regression, managed Wi-Fi accounting, a delayed connection, independent calendar and telemetry outcomes, and quiet hours.
+
+With telemetry enabled on a local test server, validate the metrics exposition with Prometheus promtool.
 
 ```sh
-promtool check config --syntax-only monitoring/prometheus.yml
-python3 monitoring/test-dashboard.py
+curl -fsS http://localhost:3000/metrics | promtool check metrics
 ```
-
-The Python check parses the panel queries and exercises them against synthetic scrapes. With telemetry enabled on a local test server, check the unauthenticated scrape using `curl -fsS http://localhost:3000/metrics | promtool check metrics`.

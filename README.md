@@ -9,7 +9,7 @@ Agenda view captured from the ARM Kindle build running under QEMU with built-in 
 - [Architecture](docs/architecture.md)
 - [Development and testing](docs/development.md)
 - [Calendar snapshot API](docs/server-api.md)
-- [Battery telemetry and Grafana](docs/telemetry.md)
+- [Battery telemetry](docs/telemetry.md)
 - [Kindle deployment and recovery](docs/deployment.md)
 
 ## Acknowledgments

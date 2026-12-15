@@ -1,14 +1,14 @@
 # PW3 battery and activity
 
-The Kindle can send a battery and activity report in the request that fetches its calendar. Prometheus scrapes the Bun calendar server. Grafana reads Prometheus. Nothing polls the Kindle, and the calendar server stores a single current snapshot for one Kindle.
+The Kindle can send a battery and activity report in the request that fetches its calendar. Prometheus scrapes the Bun calendar server. Nothing polls the Kindle, and the calendar server stores a single current snapshot for one Kindle.
 
 ## Setup
 
 1. Expose only `/api/v1/calendar` through HTTPS Ingress. Apply the same authentication rule to GET and POST. Hono delegates authentication to that boundary, so direct Service access bypasses the check. Disable proxy caching and request body/header logging. Verify through Ingress that missing or incorrect credentials are rejected for both methods before enabling uploads.
 2. Set `CALENDAR_TELEMETRY_FILE=/var/lib/kindle-calendar/telemetry.json` on the [calendar server](development.md#calendar-server). Leaving it empty or unset disables ingestion and metrics. Calendar POST still returns a calendar with `X-Calendar-Telemetry: disabled`. Mount a writable persistent volume at the parent directory and use one replica with a Recreate rollout strategy to avoid concurrent writers. The server creates the file on the first accepted report. Use a filesystem with atomic same-directory rename.
-3. **`GET /metrics` is unauthenticated.** Scrape the internal Kubernetes Service directly. Exclude `/metrics` from any public catch-all route. Restrict pod access to trusted callers, including Prometheus and the API ingress controller. Merge [the scrape job](../monitoring/prometheus.yml) into Prometheus, substitute your Service name, namespace and port, then reload and check the target. An empty body is normal before the first report. Set retention in Prometheus.
+3. **`GET /metrics` is unauthenticated.** Scrape the internal Kubernetes Service directly. Exclude `/metrics` from any public catch-all route. Restrict pod access to trusted callers, including Prometheus and the API ingress controller. Configure Prometheus to scrape the Service DNS name and port at `/metrics`, then reload and check the target. An empty body is normal before the first report. Set retention in Prometheus.
 4. After [checking the server](deployment.md#optional-telemetry), install the binary and JS together. Add `CALENDAR_TELEMETRY=1` to the extension's `env.sh`. Keep the existing calendar URL and credentials. The POST uses the calendar curl settings, including `CALENDAR_NETRC` when configured. For Basic auth keep the netrc file outside USB storage with mode 0600. The client requires an exact HTTP(S) origin plus `/api/v1/calendar`, without userinfo, query or fragment. Use HTTP only for isolated loopback tests.
-5. After a successful upload, import [kindle-calendar.json](../monitoring/kindle-calendar.json) through Grafana's dashboard import screen. Choose the Prometheus data source, server instance and activity window in the dashboard. Verify `kindle_last_seen_timestamp_seconds` advances on a new report and that the age rises between reports. Remove `CALENDAR_TELEMETRY` and restart the app to stop reporting.
+5. After a successful upload, verify that `kindle_last_seen_timestamp_seconds` advances when the server accepts a new report. Remove `CALENDAR_TELEMETRY` and restart the app to stop reporting.
 
 Kindle environment for the normal power profile
 
@@ -54,11 +54,11 @@ Diagnostics shows the [telemetry outcome](server-api.md#one-exchange-per-sync) s
 
 The server orders reports by `(run, seq)`. Older or duplicate reports leave the original receipt time and values intact. A newer sequence within a run must preserve or increase every counter. Keep clocks synchronized. Startup more than five minutes ahead of receipt is rejected, and a restart with an older clock will be ignored until a later run supersedes it. The server publishes the new snapshot only after atomically replacing its private file. Corrupt storage fails closed for telemetry. Restore a known good file and restart the server to recover. Prometheus owns all history.
 
-## Reading the dashboard
+## Interpreting metrics
 
-- Age uses the original server receipt timestamp. A gap from roughly 21:45 until 07:00 is normal. After 45 minutes the dashboard hides stale readings and activity estimates. At ten hours the age turns red. Manual sync still works overnight. Local display deadlines can still cause wakes.
-- The daily rate compares fresh endpoints 24 hours apart, dividing the percentage-point loss by elapsed server receipt time in days. Life left divides remaining percent by that rate. Both need at least 24 distinct receipt changes, at least 23 hours elapsed, a drop of two points or more and uninterrupted observed discharge. Charging, full or unknown status, increasing or missing percentage, a new run or a gap over ten hours breaks that interval. The server keeps its start alongside the latest snapshot. Repeated scrapes do not supply new observations. Charging entirely between reports can escape detection.
-- Rolling activity uses Prometheus `increase` per counter, with at least two report changes. Decreases are treated as resets. Counts may be fractional due to extrapolation. Sleep percentage uses observed asleep plus awake time. Latency uses completed requests. Neither ratio appears for a zero denominator. Overnight totals arrive in a batch, so use a full day for comparisons. For exact intervals compare absolute endpoints within a single run and check `kindle_process_start_timestamp_seconds`.
+- Report age is the time since the last accepted report. With the example quiet hours and sync interval, a gap from roughly 21:45 until 07:00 is normal.
+- The server's daily discharge estimate compares fresh endpoints about 24 hours apart. It needs at least 24 distinct receipt changes, at least 23 hours elapsed, a drop of two points or more and uninterrupted observed discharge. Charging, full or unknown status, increasing or missing percentage, a new run or a gap over ten hours breaks that interval. Repeated scrapes do not supply new observations. Charging entirely between reports can escape detection.
+- For exact activity totals, compare counter values across two reports within a single run. Check `kindle_process_start_timestamp_seconds` for restarts. Overnight activity arrives in the first report after quiet hours.
 
 ## Physical check and 72-hour experiment
 

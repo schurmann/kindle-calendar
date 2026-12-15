@@ -1,6 +1,6 @@
 # Calendar snapshot API
 
-`GET /api/v1/calendar` and `POST /api/v1/calendar` return the same v1 snapshot JSON with `Cache-Control: private, no-store`. The Hono server uses its existing provider and credentials. `CALENDAR_PROVIDER=mock` selects development data. `CALENDAR_TIME_ZONE` sets the IANA calendar zone and defaults to the server's local zone. Configure access controls for this route when deploying the server. Clients can use a curl netrc file for HTTP Basic credentials.
+`GET /api/v1/calendar` and `POST /api/v1/calendar` return the same v1 snapshot JSON with `Cache-Control: private, no-store`. The Hono server defaults to Google Calendar. `CALENDAR_PROVIDER=mock` selects server-side sample data. `CALENDAR_TIME_ZONE` sets the IANA calendar zone and defaults to the server's local zone. Configure access controls for this route when deploying the server. Clients can use a curl netrc file for HTTP Basic credentials.
 
 ```json
 {
@@ -11,7 +11,7 @@
   "end": "2027-12-08",
   "generatedAt": "2026-12-07T08:00:00.000Z",
   "occurrences": [
-    {"date":"2026-12-07","time":"09:00","title":"Meeting","allDay":false},
+    {"date":"2026-12-07","time":"09:00","title":"Meeting","allDay":false,"endsAt":"2026-12-07T09:00:00.000Z"},
     {"date":"2026-12-07","time":"","title":"School holiday","allDay":true}
   ]
 }
@@ -19,11 +19,27 @@
 
 The snapshot covers 90 days before today's civil date through 365 days after it, with an exclusive `end`. Rows are sorted by civil date, with all-day rows first, timed continuations next, and timed starts ordered by instant. Timed starts in a repeated local hour include an optional `utcOffset` such as `+02:00` so clients can distinguish identical clock times. An occurrence that spans multiple dates has one row per covered date. An empty `time` represents an all-day row or a timed continuation. Google expands recurring events and returns each result page. The provider deduplicates on calendar UID plus occurrence start, using an exception's original start when available. Timed event boundaries are projected using the configured zone's rules, including DST. All-day dates keep their civil dates and exclusive end.
 
+## Google Calendar configuration
+
+Set `CALENDAR_PROVIDER=google` or leave it unset. The legacy setting `USE_MOCK_DATA=true` overrides the provider selection. Grant the service account read access to each calendar in `CALENDAR_IDS`.
+
+| Variable | Value |
+| --- | --- |
+| `CALENDAR_IDS` | Comma-separated Google Calendar IDs |
+| `GOOGLE_SERVICE_ACCOUNT_EMAIL` | Service account email |
+| `GOOGLE_PRIVATE_KEY_BASE64` | Base64-encoded service account private key |
+| `GOOGLE_PRIVATE_KEY_ID` | ID of the service account private key |
+| `GOOGLE_PROJECT_ID` | Project ID required by server configuration |
+
+The provider constructs a JWT client from the service account email, private key, and key ID with the Calendar read-only scope.
+
 The Google provider normalizes timed start, end and original recurrence start to UTC before projection. An explicit offset determines the instant. For a local time with only an IANA zone, a repeated time selects its first occurrence and a skipped time moves forward by the size of the gap. A timed timestamp without either an offset or a zone fails the fetch so the client can retain the previous snapshot.
 
-A provider or projection failure yields an HTTP error. The client periodically fetches a full snapshot through a curl subprocess while LVGL continues handling touch. It validates the response, atomically replaces the previous cache and preserves the active view and date. It keeps the last valid snapshot on transport or validation failure and labels it offline. If writing the cache fails, the fresh data remains available for the current session and the calendar reports that it could not save it for offline use. Use the same zone on the host for date rollover when offline. Cached data covers only the dates in the snapshot. Month uses a dash for dates outside coverage, and Day and Agenda distinguish an unavailable date from a loaded date with no events.
+## Client synchronization and offline behavior
 
-The client fetches at launch, then waits 900 seconds after each attempt by default. Override the interval with `CALENDAR_SYNC_SECONDS`. **Sync now** starts a request ahead of schedule or uses the request already in flight.
+A provider or projection failure yields an HTTP error. The client fetches a full snapshot through a curl subprocess while LVGL continues handling touch. When the request completes, the application validates the response and synchronously writes the cache via a temporary file and atomic rename. The active view and date are preserved, and Day and Agenda clamp the page when the event list shrinks. It keeps the last valid snapshot on transport or validation failure and labels it offline. If writing the cache fails, the fresh data remains available for the current session and the calendar reports that it could not save it for offline use. Cached data covers the dates in the snapshot. Month uses a dash when a date has no loaded data. Day distinguishes an unavailable date from a loaded date with no events. Agenda starts at the selected date and can show later loaded events when the selection precedes the snapshot.
+
+The first automatic fetch is due at launch, subject to quiet hours and Kindle Wi-Fi preparation. Subsequent attempts are due 900 seconds after completion by default. Set `CALENDAR_SYNC_SECONDS` to an interval from 1 to 86400 seconds. **Sync now** starts a request ahead of schedule or uses the request already in flight.
 
 Set `CALENDAR_SYNC_QUIET_HOURS=22:00-07:00` to defer automatic requests until 07:00 in the Kindle's configured `TZ`. The start time is included in quiet hours and the end time is excluded. **Sync now** also works during quiet hours. Local display deadlines such as midnight still apply.
 

@@ -1,7 +1,0 @@
-scrape_configs:
-  - job_name: kindle-calendar
-    scrape_interval: 1m
-    metrics_path: /metrics
-    static_configs:
-      # Replace the Service name, namespace and Service port for your cluster.
-      - targets: ["kindle-calendar.default.svc:3000"]
